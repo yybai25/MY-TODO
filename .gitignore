@@ -1,0 +1,14 @@
+# 构建产物
+/build*/
+/win32/bin/
+/win32/obj/
+*.obj
+*.exe
+*.pdb
+*.ilk
+
+# IDE
+/.vs/
+/.vscode/
+/.idea/
+*.user

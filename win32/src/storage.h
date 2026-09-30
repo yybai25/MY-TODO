@@ -1,0 +1,72 @@
+// ============================================================================
+//  storage.h
+//
+//  options.ini / todos.ini 的读写，与 Qt 版及 Python 原版文件格式字节级兼容：
+//
+//    * options.ini：每行 "key = value"，只接受恰好含一个 '=' 且键值非空的行；
+//      布尔值写作 True / False。写回时保持键在文件中的原始顺序。
+//    * todos.ini：UTF-8，每条待办以 "<TODO-START-MARK>" 作前缀直接拼接，
+//      读取时按标记切分并丢弃第 0 段。
+//
+//  写盘一律先写临时文件再 MoveFileEx 原子替换，进程在写到一半时被杀也不会
+//  留下被截断的文件。
+// ============================================================================
+
+#pragma once
+
+#include <utility>
+
+#include "common.h"
+
+namespace todo {
+
+std::wstring fromUtf8(const std::string &bytes);
+std::string toUtf8(const std::wstring &text);
+
+/// 原子写文件：写临时文件、刷盘、再替换目标。失败时返回 false 并输出调试信息
+bool atomicWrite(const std::wstring &path, const std::string &bytes);
+
+class Settings
+{
+public:
+    explicit Settings(std::wstring path);
+
+    void load();
+    bool write() const;
+
+    bool getBool(const std::wstring &key, bool fallback) const;
+    int getInt(const std::wstring &key, int fallback) const;
+
+    void setBool(const std::wstring &key, bool value);
+    void setInt(const std::wstring &key, int value);
+
+private:
+    const std::wstring *find(const std::wstring &key) const;
+    void set(const std::wstring &key, const std::wstring &value);
+
+    std::wstring path_;
+    std::vector<std::pair<std::wstring, std::wstring>> items_; ///< 保持文件中的顺序
+};
+
+class TodoStore
+{
+public:
+    static const wchar_t *startMark() { return L"<TODO-START-MARK>"; }
+
+    explicit TodoStore(std::wstring path);
+
+    void read();
+    bool write() const;
+
+    const std::vector<std::wstring> &todos() const { return todos_; }
+    void setTodos(const std::vector<std::wstring> &todos);
+
+    /// 剔除分隔标记，否则写盘后该条目会被切成多条
+    static std::wstring sanitize(std::wstring text);
+
+private:
+    std::wstring path_;
+    std::vector<std::wstring> todos_;
+};
+
+} // namespace todo

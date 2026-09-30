@@ -1,0 +1,111 @@
+# My-TODOs（Win32 原生版）
+
+[ChinaIceF/My-TODOs](https://github.com/ChinaIceF/My-TODOs) 的 Windows 原生实现。
+原项目是基于作者自己的 [PyQt-SiliconUI](https://github.com/ChinaIceF/PyQt-SiliconUI)
+编写的桌面待办小工具；本仓库先把它移植为 C++ / Qt，又用 Win32 + GDI/GDI+ 从头重写，
+外观与交互和 Qt 版逐像素对齐，而内存占用只有原来的约 1/5。
+
+---
+
+## 1. 构建
+
+只需要 Visual Studio（或 Visual Studio 生成工具）中的 MSVC，**不需要 Qt**：
+
+```powershell
+win32\build.bat
+```
+
+脚本会通过 `vswhere` 查找并初始化 MSVC 环境；也可以在 "x64 Native Tools Command Prompt" 中运行。
+也可以使用 CMake：
+
+```powershell
+cmake -S win32 -B build -G Ninja
+cmake --build build
+```
+
+产物是单个 `MyTODOs.exe`（约 275 KB，静态链接 CRT，不依赖任何 DLL）。
+构建时只在输出目录**没有** `options.ini` / `todos.ini` 时才复制默认文件，
+重新编译不会覆盖已有的待办与设置。
+
+---
+
+## 2. 运行与操作
+
+程序读取同目录下的 `options.ini` 与 `todos.ini`（程序目录必须可写，不要放在 `Program Files` 下）。
+任何改动——增删待办、切换设置、拖动窗口——都会**立即**原子写盘，不依赖正常退出。
+文件格式与 Python 原版、Qt 版完全相同，可以直接互换使用。
+
+* **拖动** 窗口空白处移动窗口，带指数缓动；开启"锁定位置"后松手会弹回原位
+* **"N个待办事项"** 折叠 / 展开待办列表
+* **添加按钮** 打开"添加新待办"面板，输入后点 ✓ 确认（支持中文输入法）
+* **菜单按钮** 打开"设置"面板：深色模式、锁定位置、退出程序、外部链接
+* 在列表中**勾选**条目后，**把鼠标移出面板**即删除该条目；"全部完成"一次性勾选全部
+* 窗口不在任务栏显示：**托盘图标**左键显示 / 隐藏窗口，右键菜单可退出
+
+---
+
+## 3. 与 Qt 版的对比（本机实测，同一份数据，各运行 3 次取平均）
+
+| | Qt 版 | Win32 原生版 |
+| --- | --- | --- |
+| 任务管理器"内存"（专用工作集） | 8.85 MB | **1.75 MB** |
+| 提交的专用字节 | 10.28 MB | **3.69 MB** |
+| 空闲 CPU | 0 | 0 |
+| 分发体积 | exe + Qt DLL 约 20 MB | **单个 exe 约 275 KB** |
+
+---
+
+## 4. 目录结构
+
+```
+.
+├── LICENSE                  GPL-3.0（继承自原项目）
+├── resources/
+│   ├── options.ini          默认设置
+│   ├── todos.ini            默认待办（空）
+│   └── icons/*.svg          从原版 icons.dat 解出的图标（可读副本，程序不直接使用）
+└── win32/
+    ├── build.bat            MSVC 一键构建
+    ├── CMakeLists.txt       CMake 构建
+    ├── cmake/
+    │   └── copy_if_missing.cmake
+    └── src/
+        ├── main.cpp         入口：DPI 感知、切换工作目录、GDI+ 初始化
+        ├── app.*            主窗口：布局、绘制、交互、托盘、输入框
+        ├── gfx.*            预乘 alpha 位图、解析式阴影、圆角矩形、文字
+        ├── tooltip.*        跟随光标的提示窗
+        ├── icons.*          6 个图标的 SVG path 数据与 path 解析器（含椭圆弧转贝塞尔）
+        ├── anim.h           指数缓动动画（对应 SiliconUI 的 SiExpAnimation）
+        ├── storage.*        ini 读写：临时文件 + MoveFileEx 原子替换
+        └── theme.*          深浅两套配色
+```
+
+---
+
+## 5. 实现要点
+
+* **分层窗口**：整个窗口是一个 `WS_EX_LAYERED` 窗口，所有内容画进一块预乘 alpha 位图后
+  用 `UpdateLayeredWindow` 提交，没有子控件。布局使用逻辑像素（与原版源码中的数字一一对应），
+  按显示器缩放比例（Per-Monitor V2）渲染。
+* **阴影**：不做逐帧离屏模糊，而是按矩形解析计算——模糊核对矩形的响应可分离为 f(x)·g(y)，
+  多个矩形线性叠加——直接写入像素，不需要额外缓冲。衰减参数由 Qt 版截图实测标定。
+* **文字**：Qt 5 在 Windows 上用 GDI 光栅化字形。GDI+ 自带的文字排版字距偏松、笔画偏细，
+  因此文字用 GDI 渲染为灰度覆盖率蒙版再按颜色合成，字符位置取设计字宽的累计值，
+  字形、字距、换行位置都与 Qt 版一致。
+* **不用 Direct2D**：实测 Direct2D 即便指定软件渲染也会加载 D3D11 + WARP，多占约 2 MB。
+* **输入框**：为了原生的中文输入法与编辑体验，"添加新待办"的输入框是一个叠放在面板上方的
+  原生 `EDIT` 弹出窗口，边框与底色由主窗口绘制。
+* **帧循环**：所有动画由唯一的计时器统一推进，没有动画时计时器停止；提示窗只在光标移动或
+  动画未收敛时刷新，因此空闲时 CPU 为 0。
+* **位置坐标**：`options.ini` 中的位置沿用 Qt 的逻辑坐标（每块屏幕原点保持物理坐标，屏内偏移
+  除以该屏缩放系数），与 Qt 版互通；启动时若位置不在任何屏幕内，会拉回主屏右上角。
+
+---
+
+## 6. 致谢与许可
+
+* 原项目：[ChinaIceF/My-TODOs](https://github.com/ChinaIceF/My-TODOs)，作者 **霏泠Ice**
+* 界面框架：[ChinaIceF/PyQt-SiliconUI](https://github.com/ChinaIceF/PyQt-SiliconUI)
+* 图标：[FlatIcon](https://flaticon.com)
+
+本项目沿用原项目的 **GNU General Public License v3.0**（见 `LICENSE`），转载时需注明原项目链接。
