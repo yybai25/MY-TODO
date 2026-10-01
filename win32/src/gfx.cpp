@@ -3,7 +3,9 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
-#include <cwchar>
+#include <cstddef>
+
+#include <dwrite_1.h>
 
 namespace todo {
 
@@ -190,42 +192,89 @@ namespace {
 struct FontSpec
 {
     float size; ///< 逻辑像素
-    int weight;
+    DWRITE_FONT_WEIGHT weight;
 };
-const FontSpec kSpecs[3] = {{14, FW_NORMAL}, {14, FW_BOLD}, {20, FW_BOLD}};
+const FontSpec kSpecs[3] = {
+    {14, DWRITE_FONT_WEIGHT_NORMAL},
+    {14, DWRITE_FONT_WEIGHT_BOLD},
+    {20, DWRITE_FONT_WEIGHT_BOLD},
+};
 
-HFONT makeFont(int pixelHeight, int weight)
+template <typename T>
+void safeRelease(T *&p)
 {
-    return CreateFontW(-pixelHeight, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
-                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei");
-}
-
-bool isCjk(wchar_t c)
-{
-    return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF)
-           || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF);
-}
-
-/// 不能出现在行首的标点
-bool noBreakBefore(wchar_t c)
-{
-    return std::wcschr(L"，。、；：？！）》」』】〉”’,.;:?!)]}%", c) != nullptr && c != L'\0';
-}
-
-/// 不能出现在行尾的标点
-bool noBreakAfter(wchar_t c)
-{
-    return std::wcschr(L"（《「『【〈“‘([{", c) != nullptr && c != L'\0';
-}
-
-/// 能否在 a 与 b 之间换行
-bool canBreak(wchar_t a, wchar_t b)
-{
-    if (noBreakBefore(b) || noBreakAfter(a)) {
-        return false;
+    if (p != nullptr) {
+        p->Release();
+        p = nullptr;
     }
-    return a == L' ' || a == L'\t' || isCjk(a) || isCjk(b);
 }
+
+/// 把 DirectWrite 排版结果中的字形直接画到位图渲染目标上（白字，作为覆盖率蒙版）
+class MaskRenderer final : public IDWriteTextRenderer
+{
+public:
+    MaskRenderer(IDWriteBitmapRenderTarget *target, IDWriteRenderingParams *params)
+        : target_(target)
+        , params_(params)
+    {
+    }
+
+    // IUnknown：栈上对象，不做引用计数
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **object) override
+    {
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IDWritePixelSnapping)
+            || riid == __uuidof(IDWriteTextRenderer)) {
+            *object = this;
+            return S_OK;
+        }
+        *object = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+
+    // IDWritePixelSnapping
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void *, BOOL *disabled) override
+    {
+        *disabled = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void *, DWRITE_MATRIX *transform) override
+    {
+        return target_->GetCurrentTransform(transform);
+    }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void *, FLOAT *pixelsPerDip) override
+    {
+        *pixelsPerDip = target_->GetPixelsPerDip();
+        return S_OK;
+    }
+
+    // IDWriteTextRenderer
+    HRESULT STDMETHODCALLTYPE DrawGlyphRun(void *, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE mode,
+                                           const DWRITE_GLYPH_RUN *run, const DWRITE_GLYPH_RUN_DESCRIPTION *,
+                                           IUnknown *) override
+    {
+        return target_->DrawGlyphRun(x, y, mode, run, params_, RGB(255, 255, 255), nullptr);
+    }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void *, FLOAT, FLOAT, const DWRITE_UNDERLINE *, IUnknown *) override
+    {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void *, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH *,
+                                                IUnknown *) override
+    {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void *, FLOAT, FLOAT, IDWriteInlineObject *, BOOL, BOOL,
+                                               IUnknown *) override
+    {
+        return S_OK;
+    }
+
+private:
+    IDWriteBitmapRenderTarget *target_;
+    IDWriteRenderingParams *params_;
+};
 
 } // namespace
 
@@ -235,65 +284,79 @@ Fonts &Fonts::instance()
     return fonts;
 }
 
-void Fonts::init()
+bool Fonts::init()
 {
-    measureDc_ = CreateCompatibleDC(nullptr);
-
-    // 2048 像素的字体近似于设计单位，用于取得不受像素网格影响的度量：
-    //   * 行高按 Qt 的规则：在逻辑字号下，ascent、descent 各自取整后相加；
-    //   * 字宽（advance）按比例缩放到实际字号，与 Qt 高 DPI 下的排版一致。
-    for (int i = 0; i < 3; ++i) {
-        designFonts_[i] = makeFont(kDesignSize, kSpecs[i].weight);
-        HGDIOBJ old = SelectObject(measureDc_, designFonts_[i]);
-        TEXTMETRICW tm{};
-        GetTextMetricsW(measureDc_, &tm);
-        SelectObject(measureDc_, old);
-        const float size = kSpecs[i].size;
-        lineHeights_[i] = std::round(size * tm.tmAscent / 2048.0f) + std::round(size * tm.tmDescent / 2048.0f);
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown **>(&factory_)))) {
+        return false;
     }
-    setScale(1.0f);
+    factory_->GetGdiInterop(&interop_);
+
+    // 灰度抗锯齿（分层窗口带 alpha，不能用 ClearType）+ 对称自然渲染：
+    // 字形按亚像素位置排布，水平方向不贴像素网格，笔画边缘平滑
+    IDWriteRenderingParams *defaults = nullptr;
+    factory_->CreateRenderingParams(&defaults);
+    factory_->CreateCustomRenderingParams(defaults != nullptr ? defaults->GetGamma() : 1.8f,
+                                          defaults != nullptr ? defaults->GetEnhancedContrast() : 0.5f, 0.0f,
+                                          DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                                          &params_);
+    safeRelease(defaults);
+
+    for (int i = 0; i < 3; ++i) {
+        factory_->CreateTextFormat(L"Microsoft YaHei", nullptr, kSpecs[i].weight, DWRITE_FONT_STYLE_NORMAL,
+                                   DWRITE_FONT_STRETCH_NORMAL, kSpecs[i].size, L"zh-cn", &formats_[i]);
+        if (formats_[i] == nullptr) {
+            return false;
+        }
+
+        // 行高按 Qt 的规则：在逻辑字号下，ascent、descent 各自取整后相加
+        IDWriteFontCollection *collection = nullptr;
+        formats_[i]->GetFontCollection(&collection);
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        if (collection != nullptr && SUCCEEDED(collection->FindFamilyName(L"Microsoft YaHei", &index, &exists))
+            && exists) {
+            IDWriteFontFamily *family = nullptr;
+            IDWriteFont *font = nullptr;
+            collection->GetFontFamily(index, &family);
+            if (family != nullptr) {
+                family->GetFirstMatchingFont(kSpecs[i].weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                             &font);
+            }
+            if (font != nullptr) {
+                DWRITE_FONT_METRICS m{};
+                font->GetMetrics(&m);
+                const float size = kSpecs[i].size;
+                baselines_[i] = std::round(size * m.ascent / m.designUnitsPerEm);
+                lineHeights_[i] = baselines_[i] + std::round(size * m.descent / m.designUnitsPerEm);
+            }
+            safeRelease(font);
+            safeRelease(family);
+        }
+        safeRelease(collection);
+
+        formats_[i]->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lineHeights_[i], baselines_[i]);
+        formats_[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
+    return true;
 }
 
 void Fonts::release()
 {
-    for (HFONT &f : designFonts_) {
-        if (f != nullptr) {
-            DeleteObject(f);
-            f = nullptr;
-        }
+    safeRelease(target_);
+    for (auto &f : formats_) {
+        safeRelease(f);
     }
-    for (HFONT &f : fonts_) {
-        if (f != nullptr) {
-            DeleteObject(f);
-            f = nullptr;
-        }
-    }
-    if (scratchDc_ != nullptr) {
-        SelectObject(scratchDc_, scratchOld_);
-        DeleteObject(scratchBmp_);
-        DeleteDC(scratchDc_);
-        scratchDc_ = nullptr;
-    }
-    if (measureDc_ != nullptr) {
-        DeleteDC(measureDc_);
-        measureDc_ = nullptr;
-    }
+    safeRelease(params_);
+    safeRelease(interop_);
+    safeRelease(factory_);
+    targetBits_ = nullptr;
+    targetW_ = targetH_ = 0;
 }
 
 void Fonts::setScale(float scale)
 {
     scale_ = scale;
-    for (int i = 0; i < 3; ++i) {
-        if (fonts_[i] != nullptr) {
-            DeleteObject(fonts_[i]);
-        }
-        fonts_[i] = makeFont(static_cast<int>(std::lround(kSpecs[i].size * scale)), kSpecs[i].weight);
-        HGDIOBJ old = SelectObject(measureDc_, fonts_[i]);
-        TEXTMETRICW tm{};
-        GetTextMetricsW(measureDc_, &tm);
-        SelectObject(measureDc_, old);
-        ascentPx_[i] = tm.tmAscent;
-    }
 }
 
 float Fonts::lineHeight(FontId id) const
@@ -301,23 +364,21 @@ float Fonts::lineHeight(FontId id) const
     return lineHeights_[static_cast<int>(id)];
 }
 
-std::vector<float> Fonts::advances(const wchar_t *text, int length, FontId id) const
+IDWriteTextLayout *Fonts::layout(const std::wstring &text, FontId id, float maxWidth, bool wrap, bool centerH) const
 {
-    std::vector<float> cum(static_cast<size_t>(std::max(0, length)));
-    if (length <= 0) {
-        return cum;
+    IDWriteTextLayout *result = nullptr;
+    if (factory_ == nullptr) {
+        return nullptr;
     }
-    std::vector<int> dx(cum.size());
-    HGDIOBJ old = SelectObject(measureDc_, designFonts_[static_cast<int>(id)]);
-    // lpnFit 传空指针：否则 nMaxExtent(0) 会生效，只填充能放下的字符
-    SIZE size{};
-    GetTextExtentExPointW(measureDc_, text, length, 0, nullptr, dx.data(), &size);
-    SelectObject(measureDc_, old);
-    const float k = kSpecs[static_cast<int>(id)].size * scale_ / kDesignSize;
-    for (size_t i = 0; i < cum.size(); ++i) {
-        cum[i] = dx[i] * k;
+    factory_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), formats_[static_cast<int>(id)],
+                               maxWidth > 0 ? maxWidth : 1e6f, 1e6f, &result);
+    if (result != nullptr) {
+        result->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (centerH) {
+            result->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
     }
-    return cum;
+    return result;
 }
 
 float Fonts::textWidth(const std::wstring &text, FontId id) const
@@ -325,92 +386,58 @@ float Fonts::textWidth(const std::wstring &text, FontId id) const
     if (text.empty()) {
         return 0;
     }
-    return advances(text.c_str(), static_cast<int>(text.size()), id).back() / scale_;
+    IDWriteTextLayout *l = layout(text, id, 0, false, false);
+    if (l == nullptr) {
+        return 0;
+    }
+    DWRITE_TEXT_METRICS m{};
+    l->GetMetrics(&m);
+    l->Release();
+    return m.widthIncludingTrailingWhitespace;
 }
 
-std::vector<std::wstring> Fonts::wrap(const std::wstring &text, FontId id, float width) const
+int Fonts::wrappedLines(const std::wstring &text, FontId id, float width) const
 {
-    std::vector<std::wstring> lines;
-    const float maxPx = std::max(1.0f, width * scale_);
-
-    size_t start = 0;
-    while (true) {
-        const size_t nl = text.find(L'\n', start);
-        const std::wstring para = text.substr(start, nl == std::wstring::npos ? std::wstring::npos : nl - start);
-        if (para.empty()) {
-            lines.emplace_back();
-        }
-        const std::vector<float> cum = advances(para.c_str(), static_cast<int>(para.size()), id);
-        size_t pos = 0;
-        while (pos < para.size()) {
-            const int remaining = static_cast<int>(para.size() - pos);
-            const float base = pos > 0 ? cum[pos - 1] : 0.0f;
-            int fit = 0;
-            while (fit < remaining && cum[pos + fit] - base <= maxPx) {
-                ++fit;
-            }
-            if (fit >= remaining) {
-                lines.push_back(para.substr(pos));
-                break;
-            }
-            fit = std::max(1, fit);
-            // 从能放下的最后一个字符往前找断点；找不到就强行在 fit 处断开
-            int brk = fit;
-            for (int b = fit; b > 0; --b) {
-                if (canBreak(para[pos + b - 1], para[pos + b])) {
-                    brk = b;
-                    break;
-                }
-            }
-            std::wstring line = para.substr(pos, brk);
-            while (!line.empty() && line.back() == L' ') {
-                line.pop_back();
-            }
-            lines.push_back(line);
-            pos += brk;
-            while (pos < para.size() && para[pos] == L' ') {
-                ++pos;
-            }
-        }
-        if (nl == std::wstring::npos) {
-            break;
-        }
-        start = nl + 1;
+    if (text.empty()) {
+        return 1;
     }
-    if (lines.empty()) {
-        lines.emplace_back();
+    IDWriteTextLayout *l = layout(text, id, width, true, false);
+    if (l == nullptr) {
+        return 1;
     }
-    return lines;
+    DWRITE_TEXT_METRICS m{};
+    l->GetMetrics(&m);
+    l->Release();
+    return std::max(1, static_cast<int>(m.lineCount));
 }
 
-void Fonts::ensureScratch(int w, int h)
+bool Fonts::ensureTarget(int w, int h)
 {
-    if (scratchDc_ != nullptr && w <= scratchW_ && h <= scratchH_) {
-        return;
+    if (target_ != nullptr && w <= targetW_ && h <= targetH_) {
+        return true;
     }
-    w = std::max(w, scratchW_);
-    h = std::max(h, scratchH_);
-    if (scratchDc_ != nullptr) {
-        SelectObject(scratchDc_, scratchOld_);
-        DeleteObject(scratchBmp_);
-        DeleteDC(scratchDc_);
+    w = std::max(w, targetW_);
+    h = std::max(h, targetH_);
+    safeRelease(target_);
+    if (interop_ == nullptr || FAILED(interop_->CreateBitmapRenderTarget(nullptr, w, h, &target_))) {
+        return false;
     }
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = -h;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    scratchDc_ = CreateCompatibleDC(nullptr);
-    void *bits = nullptr;
-    scratchBmp_ = CreateDIBSection(scratchDc_, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    scratchBits_ = static_cast<uint32_t *>(bits);
-    scratchOld_ = SelectObject(scratchDc_, scratchBmp_);
-    SetBkMode(scratchDc_, TRANSPARENT);
-    SetTextColor(scratchDc_, RGB(255, 255, 255));
-    SetTextAlign(scratchDc_, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
-    scratchW_ = w;
-    scratchH_ = h;
+    IDWriteBitmapRenderTarget1 *target1 = nullptr;
+    if (SUCCEEDED(target_->QueryInterface(__uuidof(IDWriteBitmapRenderTarget1),
+                                          reinterpret_cast<void **>(&target1)))) {
+        target1->SetTextAntialiasMode(DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        target1->Release();
+    }
+    // 取得位图像素：渲染目标内部是一块 32 位 DIB
+    HBITMAP bmp = static_cast<HBITMAP>(GetCurrentObject(target_->GetMemoryDC(), OBJ_BITMAP));
+    DIBSECTION ds{};
+    GetObjectW(bmp, sizeof(ds), &ds);
+    targetBits_ = static_cast<uint8_t *>(ds.dsBm.bmBits);
+    // DirectWrite 创建的是自上而下的 DIB（GetObject 报告的 biHeight 却是正数，不能据此判断方向）
+    targetStride_ = ds.dsBm.bmWidthBytes;
+    targetW_ = w;
+    targetH_ = h;
+    return targetBits_ != nullptr;
 }
 
 void Fonts::draw(Canvas &canvas, const std::wstring &text, FontId id, const Gdiplus::RectF &rect, Argb color,
@@ -420,29 +447,24 @@ void Fonts::draw(Canvas &canvas, const std::wstring &text, FontId id, const Gdip
     if (text.empty() || ca == 0) {
         return;
     }
-    const int fi = static_cast<int>(id);
     const float s = scale_;
-    const std::vector<std::wstring> lines = wrapText ? wrap(text, id, rect.Width) : std::vector<std::wstring>{text};
-    const float lineH = lineHeights_[fi];
-
-    float top = rect.Y;
-    if (centerV) {
-        top = rect.Y + (rect.Height - lineH * lines.size()) / 2;
+    const bool fixedWidth = wrapText || centerH;
+    IDWriteTextLayout *l = layout(text, id, fixedWidth ? rect.Width : 0, wrapText, centerH);
+    if (l == nullptr) {
+        return;
     }
+    DWRITE_TEXT_METRICS m{};
+    l->GetMetrics(&m);
 
-    // ---- 各行的起点（物理像素）----
-    std::vector<int> lineX(lines.size());
-    int boxX0 = INT_MAX;
-    int boxX1 = INT_MIN;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        const float w = textWidth(lines[i], id);
-        const float x = centerH ? rect.X + (rect.Width - w) / 2 : rect.X;
-        lineX[i] = static_cast<int>(std::lround(x * s));
-        boxX0 = std::min(boxX0, lineX[i] - 2); // 斜体/悬挑的字形可能略微越出
-        boxX1 = std::max(boxX1, lineX[i] + static_cast<int>(std::ceil(w * s)) + 3);
-    }
-    const int boxY0 = static_cast<int>(std::lround(top * s));
-    const int boxY1 = boxY0 + static_cast<int>(std::ceil(lineH * lines.size() * s)) + 2;
+    const float lineH = lineHeights_[static_cast<int>(id)];
+    const float top = centerV ? rect.Y + (rect.Height - lineH * m.lineCount) / 2 : rect.Y;
+    const float boxWidth = fixedWidth ? rect.Width : m.widthIncludingTrailingWhitespace;
+
+    // ---- 文字区域（物理像素），四周多留 2px 给抗锯齿与悬挑的字形 ----
+    const int boxX0 = static_cast<int>(std::floor(rect.X * s)) - 2;
+    const int boxY0 = static_cast<int>(std::floor(top * s)) - 2;
+    const int boxX1 = static_cast<int>(std::ceil((rect.X + boxWidth) * s)) + 3;
+    const int boxY1 = static_cast<int>(std::ceil((top + lineH * m.lineCount) * s)) + 3;
 
     // ---- 与裁剪区、位图边界求交 ----
     const Gdiplus::RectF &c = canvas.clip;
@@ -450,38 +472,22 @@ void Fonts::draw(Canvas &canvas, const std::wstring &text, FontId id, const Gdip
     const int y0 = std::max({boxY0, static_cast<int>(std::floor(c.Y * s)), 0});
     const int x1 = std::min({boxX1, static_cast<int>(std::ceil((c.X + c.Width) * s)), canvas.surface.width()});
     const int y1 = std::min({boxY1, static_cast<int>(std::ceil((c.Y + c.Height) * s)), canvas.surface.height()});
-    if (x0 >= x1 || y0 >= y1) {
+    if (x0 >= x1 || y0 >= y1 || !ensureTarget(boxX1 - boxX0, boxY1 - boxY0)) {
+        l->Release();
         return;
     }
 
-    // ---- 用 GDI 把白色文字画在黑底上，得到灰度覆盖率 ----
+    // ---- 白字画在黑底上，得到灰度覆盖率 ----
     const int bw = boxX1 - boxX0;
     const int bh = boxY1 - boxY0;
-    ensureScratch(bw, bh);
     for (int y = 0; y < bh; ++y) {
-        std::memset(scratchBits_ + static_cast<size_t>(y) * scratchW_, 0, static_cast<size_t>(bw) * 4);
+        std::memset(targetBits_ + static_cast<ptrdiff_t>(y) * targetStride_, 0, static_cast<size_t>(bw) * 4);
     }
-    HGDIOBJ old = SelectObject(scratchDc_, fonts_[fi]);
-    std::vector<int> dx;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        const std::wstring &line = lines[i];
-        if (line.empty()) {
-            continue;
-        }
-        // 字形按网格对齐后的形状绘制，但字符位置取设计字宽的累计值再取整，字距与 Qt 一致
-        const std::vector<float> cum = advances(line.c_str(), static_cast<int>(line.size()), id);
-        dx.resize(cum.size());
-        int prev = 0;
-        for (size_t k = 0; k < cum.size(); ++k) {
-            const int next = static_cast<int>(std::lround(cum[k]));
-            dx[k] = next - prev;
-            prev = next;
-        }
-        const int baseline = static_cast<int>(std::lround(i * lineH * s)) + ascentPx_[fi];
-        ExtTextOutW(scratchDc_, lineX[i] - boxX0, baseline, 0, nullptr, line.c_str(), static_cast<UINT>(line.size()),
-                    dx.data());
-    }
-    SelectObject(scratchDc_, old);
+    target_->SetPixelsPerDip(s);
+    MaskRenderer renderer(target_, params_);
+    // 排版原点（逻辑坐标）相对于蒙版左上角的偏移
+    l->Draw(nullptr, &renderer, rect.X - boxX0 / s, top - boxY0 / s);
+    l->Release();
     GdiFlush();
 
     // ---- 按覆盖率把文字颜色合成到预乘位图上 ----
@@ -492,10 +498,11 @@ void Fonts::draw(Canvas &canvas, const std::wstring &text, FontId id, const Gdip
     uint32_t *dst = canvas.surface.bits();
     const int dw = canvas.surface.width();
     for (int y = y0; y < y1; ++y) {
-        const uint32_t *srcRow = scratchBits_ + static_cast<size_t>(y - boxY0) * scratchW_;
+        const uint32_t *srcRow =
+            reinterpret_cast<const uint32_t *>(targetBits_ + static_cast<ptrdiff_t>(y - boxY0) * targetStride_);
         uint32_t *dstRow = dst + static_cast<size_t>(y) * dw;
         for (int x = x0; x < x1; ++x) {
-            const uint32_t cov = srcRow[x - boxX0] & 0xFF;
+            const uint32_t cov = (srcRow[x - boxX0] >> 8) & 0xFF; // 绿色通道
             if (cov == 0) {
                 continue;
             }

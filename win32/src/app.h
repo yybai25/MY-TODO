@@ -177,6 +177,7 @@ private:
     void addTrayIcon();
     void removeTrayIcon();
     void showTrayMenu();
+    void showHeaderMenu(); ///< 头部右键菜单：隐藏到托盘 / 退出程序
     void toggleVisible();
 
     HINSTANCE instance_ = nullptr;

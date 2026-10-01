@@ -109,7 +109,9 @@ App::App()
 bool App::init(HINSTANCE instance)
 {
     instance_ = instance;
-    Fonts::instance().init();
+    if (!Fonts::instance().init()) {
+        return false;
+    }
 
     dark_ = settings_.getBool(L"USE_DARK_MODE", false);
     locked_ = settings_.getBool(L"FIXED_POSITION", false);
@@ -243,6 +245,13 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP:
         onMouseUp(localX(), localY());
+        return 0;
+    case WM_RBUTTONUP:
+        // 头部面板右键：弹出菜单，可直接退出程序
+        if (pressed_ == nullptr && !dragging_
+            && Gdiplus::RectF(kPad, kPad, kCardW, 48).Contains(localX(), localY())) {
+            showHeaderMenu();
+        }
         return 0;
     case WM_MOUSELEAVE:
         onMouseLeave();
@@ -1256,14 +1265,33 @@ void App::removeTrayIcon()
     }
 }
 
+void App::showHeaderMenu()
+{
+    POINT pt{};
+    GetCursorPos(&pt);
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 1, L"隐藏到托盘");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 2, L"退出程序");
+    SetForegroundWindow(hwnd_);
+    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if (cmd == 1) {
+        toggleVisible();
+    } else if (cmd == 2) {
+        quit();
+    }
+}
+
 void App::showTrayMenu()
 {
     POINT pt{};
     GetCursorPos(&pt);
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 1, L"显示 / 隐藏窗口");
+    AppendMenuW(menu, MF_STRING, 1, visible_ ? L"隐藏窗口" : L"显示窗口");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 2, L"退出");
+    AppendMenuW(menu, MF_STRING, 2, L"退出程序");
     SetForegroundWindow(hwnd_);
     const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
     PostMessageW(hwnd_, WM_NULL, 0, 0);

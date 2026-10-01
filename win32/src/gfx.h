@@ -10,15 +10,18 @@
 //      Qt 的指数模糊核对矩形的响应可以分离为 f(x)·g(y)，多个不相交矩形的
 //      模糊结果线性相加，因此直接逐像素写入阴影 alpha，不需要任何额外缓冲。
 //      衰减参数由 Qt 版截图实测标定。
-//    * 文字：Qt 5 在 Windows 上默认用 GDI 光栅化字形。GDI+ 自己的文字排版字距偏松、
-//      笔画偏细，与 Qt 版差异明显，因此文字改用 GDI 渲染成灰度覆盖率蒙版，
-//      再按颜色与 alpha 合成到预乘位图上——字形、字距与 Qt 版一致。
+//    * 文字：用 DirectWrite 排版并光栅化为 256 级灰度覆盖率蒙版，再按颜色与 alpha
+//      合成到预乘位图上。GDI+ 自带的文字字距偏松、笔画偏细；GDI 的灰度抗锯齿灰阶少、
+//      笔画贴像素网格，小字号边缘发毛。DirectWrite 只依赖 DWrite.dll，
+//      不会像 Direct2D 那样加载 D3D11 / WARP。
 //      图形（圆角矩形、图标、渐变）仍用 GDI+ 绘制。
 // ============================================================================
 
 #pragma once
 
 #include "common.h"
+
+#include <dwrite.h>
 
 namespace todo {
 
@@ -95,10 +98,10 @@ class Fonts
 public:
     static Fonts &instance();
 
-    void init();
+    bool init();
     void release();
 
-    /// 按缩放系数重建各字号的 GDI 字体（DPI 变化时调用）
+    /// 设置缩放系数（DPI 变化时调用）。排版以逻辑像素进行，光栅化按物理像素
     void setScale(float scale);
     float scale() const { return scale_; }
 
@@ -108,41 +111,34 @@ public:
     /// 单行文字宽度（逻辑像素）
     float textWidth(const std::wstring &text, FontId id) const;
 
-    /// 按宽度自动换行：中日韩文字可在任意字间断开，西文在空格处断开，
-    /// 行首不放置结束标点（，。、等）
-    std::vector<std::wstring> wrap(const std::wstring &text, FontId id, float width) const;
-
-    int wrappedLines(const std::wstring &text, FontId id, float width) const
-    {
-        return static_cast<int>(wrap(text, id, width).size());
-    }
+    /// 在给定宽度内自动换行后的行数（中日韩文字按 Unicode 断行规则）
+    int wrappedLines(const std::wstring &text, FontId id, float width) const;
 
     /// 绘制文字（逻辑坐标）。默认左上对齐、不换行
     void draw(Canvas &canvas, const std::wstring &text, FontId id, const Gdiplus::RectF &rect, Argb color,
               bool wrap = false, bool centerH = false, bool centerV = false);
 
 private:
-    static constexpr int kDesignSize = 2048;
-
     Fonts() = default;
-    void ensureScratch(int w, int h);
 
-    /// 每个字符结束处的累计设计字宽（物理像素）
-    std::vector<float> advances(const wchar_t *text, int length, FontId id) const;
+    /// 创建排版对象。maxWidth <= 0 表示不换行
+    IDWriteTextLayout *layout(const std::wstring &text, FontId id, float maxWidth, bool wrap, bool centerH) const;
+    bool ensureTarget(int w, int h);
 
     float scale_ = 1.0f;
-    HFONT fonts_[3] = {nullptr, nullptr, nullptr};       ///< 实际字号，用于光栅化
-    HFONT designFonts_[3] = {nullptr, nullptr, nullptr}; ///< 2048px，用于度量
-    int ascentPx_[3] = {0, 0, 0};
     float lineHeights_[3] = {19, 19, 26};
-    HDC measureDc_ = nullptr;
+    float baselines_[3] = {15, 15, 21};
 
-    // 光栅化文字用的临时灰度位图，按需增长
-    HDC scratchDc_ = nullptr;
-    HBITMAP scratchBmp_ = nullptr;
-    HGDIOBJ scratchOld_ = nullptr;
-    uint32_t *scratchBits_ = nullptr;
-    int scratchW_ = 0, scratchH_ = 0;
+    IDWriteFactory *factory_ = nullptr;
+    IDWriteGdiInterop *interop_ = nullptr;
+    IDWriteTextFormat *formats_[3] = {nullptr, nullptr, nullptr};
+    IDWriteRenderingParams *params_ = nullptr;
+
+    // 光栅化用的位图渲染目标（GDI DIB），按需增长
+    IDWriteBitmapRenderTarget *target_ = nullptr;
+    uint8_t *targetBits_ = nullptr;
+    int targetStride_ = 0;
+    int targetW_ = 0, targetH_ = 0;
 };
 
 } // namespace todo
