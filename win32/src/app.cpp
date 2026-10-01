@@ -27,6 +27,7 @@ constexpr float kRowPitch = 106; ///< 设置项之间再隔 8
 constexpr float kAddCardH = 200;
 constexpr float kTodoTextW = 292; ///< 待办文字宽度：条目宽 340 - 48
 constexpr float kTodoTextX = 52;  ///< 复选框（20 + 8 + 空格宽）+ 间距 16
+constexpr float kDoneTextW = 244; ///< 已完成文字宽度：给右侧"恢复""删除"两个按钮让位
 constexpr float kDoneMaxBody = 360; ///< 已完成列表的最大可见高度，超出部分滚轮滚动
 constexpr float kDoneEmptyH = 40;   ///< 已完成列表为空时提示文字所占高度
 constexpr float kWheelStep = 57;    ///< 滚轮每格滚动的距离（约一条单行记录）
@@ -271,13 +272,27 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONUP:
         onMouseUp(localX(), localY());
         return 0;
-    case WM_RBUTTONUP:
+    case WM_RBUTTONUP: {
+        if (pressed_ != nullptr || dragging_) {
+            return 0;
+        }
+        const float x = localX();
+        const float y = localY();
         // 头部面板右键：弹出菜单，可直接退出程序
-        if (pressed_ == nullptr && !dragging_
-            && Gdiplus::RectF(kPad, kPad, kCardW, 48).Contains(localX(), localY())) {
+        if (Gdiplus::RectF(kPad, kPad, kCardW, 48).Contains(x, y)) {
             showHeaderMenu();
+            return 0;
+        }
+        // 待办条目右键：修改
+        const Gdiplus::RectF todoClip(kPad, todoY_, kCardW, todoCard_.h());
+        for (auto &item : todos_) {
+            if (item->row.Contains(x, y) && todoClip.Contains(x, y)) {
+                showTodoMenu(*item);
+                break;
+            }
         }
         return 0;
+    }
     case WM_MOUSEWHEEL: {
         // 滚轮消息带的是屏幕坐标
         const float x = (static_cast<short>(LOWORD(lp)) - static_cast<float>(pos_.cur[0])) / scale_;
@@ -410,6 +425,7 @@ std::vector<Button *> App::buttons()
     }
     for (auto &item : done_) {
         list.push_back(&item->restore);
+        list.push_back(&item->remove);
     }
     return list;
 }
@@ -457,8 +473,10 @@ void App::layout()
         const Gdiplus::RectF clip(kPad, todoY_, kCardW, h);
         float iy = todoY_ + 64;
         for (auto &item : todos_) {
+            const int ih = itemHeight(*item);
             place(item->check, Gdiplus::RectF(x0, iy + 6, 20, 20), clip);
-            iy += itemHeight(*item) + 8;
+            item->row = Gdiplus::RectF(x0, iy, kBodyW, static_cast<float>(ih));
+            iy += ih + 8;
         }
         // 页脚贴着面板底部，面板展开/收起时随底边一起移动
         place(completeAll_, Gdiplus::RectF(x0 + 308, todoY_ + h - 3 - 64 + 16, 32, 32), clip);
@@ -471,7 +489,8 @@ void App::layout()
         float iy = doneY_ + 64 - static_cast<float>(doneScroll_.cur[0]);
         for (auto &item : done_) {
             const int h = doneItemHeight(*item);
-            place(item->restore, Gdiplus::RectF(x0 + 308, iy + (h - 32) / 2.0f, 32, 32), body);
+            place(item->restore, Gdiplus::RectF(x0 + 260, iy + (h - 32) / 2.0f, 32, 32), body);
+            place(item->remove, Gdiplus::RectF(x0 + 308, iy + (h - 32) / 2.0f, 32, 32), body);
             iy += h + 8;
         }
     }
@@ -618,8 +637,8 @@ void App::render()
         // ---- 添加新待办 ----
         if (addCard_.h() > 0) {
             c.setClip(Gdiplus::RectF(kPad, addY_, kCardW, addCard_.h()));
-            drawCard(c, addY_, addCard_.h(), L"添加新待办");
-            fonts.draw(c, L"请输入待办内容", FontId::SBold, Gdiplus::RectF(x0, addY_ + 64, kBodyW, 30),
+            drawCard(c, addY_, addCard_.h(), editing_ != nullptr ? L"修改待办" : L"添加新待办");
+            fonts.draw(c, editing_ != nullptr ? L"请修改待办内容" : L"请输入待办内容", FontId::SBold, Gdiplus::RectF(x0, addY_ + 64, kBodyW, 30),
                        palette_.textB, false, false, true);
             fillRoundRect(g, editRect_, 4, palette_.backgroundDark);
             strokeRoundRect(g, editRect_, 4, palette_.border);
@@ -682,11 +701,12 @@ void App::render()
                 if (iy + h > body.Y && iy < body.Y + body.Height) {
                     c.setClip(body);
                     fonts.draw(c, item->text, FontId::SNormal,
-                               Gdiplus::RectF(x0, iy + 4, kTodoTextW, item->lines * lineH + 1), palette_.textB, true);
+                               Gdiplus::RectF(x0, iy + 4, kDoneTextW, item->lines * lineH + 1), palette_.textB, true);
                     fonts.draw(c, item->when, FontId::SNormal,
-                               Gdiplus::RectF(x0, iy + 6 + item->lines * lineH, kTodoTextW, lineH + 1),
+                               Gdiplus::RectF(x0, iy + 6 + item->lines * lineH, kDoneTextW, lineH + 1),
                                palette_.textD);
                     drawButton(c, item->restore);
+                    drawButton(c, item->remove);
                 }
                 iy += h + 8;
             }
@@ -916,6 +936,7 @@ void App::click(Button &b)
         }
         break;
     case Action::Confirm: {
+        TodoItem *const target = editing_; // 收起面板会结束修改模式，先记下修改对象
         std::wstring text = takeEditText();
         setChecked(addBtn_, false);
         while (!text.empty() && text.back() == L'\n') {
@@ -923,7 +944,17 @@ void App::click(Button &b)
         }
         text = TodoStore::sanitize(text);
         if (text.find_first_not_of(L" \t\r\n　") == std::wstring::npos) {
-            break; // 只有空白字符的内容不算待办
+            break; // 只有空白字符的内容不算待办（修改时则保持原内容不变）
+        }
+        if (target != nullptr) {
+            target->text = text;
+            target->lines = Fonts::instance().wrappedLines(text, FontId::SNormal, kTodoTextW);
+            if (todoCard_.open) {
+                todoCard_.height.setTarget(todoCardHeight());
+            }
+            saveTodos();
+            requestFrames();
+            break;
         }
         addTodo(text, true);
         break;
@@ -933,6 +964,7 @@ void App::click(Button &b)
         setChecked(addBtn_, false);
         break;
     case Action::Restore: restoreDone(b); break; // b 随条目一起被删除，之后不能再访问
+    case Action::DeleteDone: deleteDone(b); break; // 同上
     default: break;
     }
 }
@@ -958,7 +990,12 @@ void App::onToggled(Button &b)
     switch (b.action) {
     case Action::Unfold: setCardOpen(todoCard_, b.checked, todoCardHeight()); break;
     case Action::Settings: setCardOpen(settingsCard_, b.checked, settingsCardHeight()); break;
-    case Action::Add: setCardOpen(addCard_, b.checked, kAddCardH); break;
+    case Action::Add:
+        if (!b.checked) {
+            endEdit(); // 收起面板即放弃修改
+        }
+        setCardOpen(addCard_, b.checked, kAddCardH);
+        break;
     case Action::Done:
         if (b.checked) {
             pruneDone(); // 程序可能连续运行很多天，打开时再清理一次过期记录
@@ -1033,6 +1070,12 @@ void App::removeCheckedTodos()
     for (auto it = removed; it != todos_.end(); ++it) {
         doneStore_.add((*it)->text, now);
     }
+    for (auto it = removed; it != todos_.end(); ++it) {
+        if (editing_ == it->get()) {
+            editing_ = nullptr; // 正在修改的条目被完成了：面板里的文字保留，确认时作为新待办添加
+            confirm_.hint = L"确认并添加";
+        }
+    }
     todos_.erase(removed, todos_.end());
     saveTodos(); // 勾选即"完成"，移除后立刻落盘
     doneStore_.prune(keepDays_, now);
@@ -1050,11 +1093,13 @@ void App::removeCheckedTodos()
 void App::loadDone()
 {
     for (auto &item : done_) {
-        if (hover_ == &item->restore) {
-            setHover(nullptr);
-        }
-        if (pressed_ == &item->restore) {
-            pressed_ = nullptr;
+        for (Button *b : {&item->restore, &item->remove}) {
+            if (hover_ == b) {
+                setHover(nullptr);
+            }
+            if (pressed_ == b) {
+                pressed_ = nullptr;
+            }
         }
     }
     done_.clear();
@@ -1065,26 +1110,47 @@ void App::loadDone()
         item->text = it->text;
         item->time = it->time;
         item->when = formatDoneTime(it->time);
-        item->lines = fonts.wrappedLines(it->text, FontId::SNormal, kTodoTextW);
+        item->lines = fonts.wrappedLines(it->text, FontId::SNormal, kDoneTextW);
         setupButton(item->restore, Action::Restore, ButtonKind::Simple, L"", Icon::Undo, L"恢复为待办");
+        setupButton(item->remove, Action::DeleteDone, ButtonKind::Simple, L"", Icon::Cross, L"删除这条记录");
         done_.push_back(std::move(item));
     }
 }
 
-void App::restoreDone(const Button &b)
+int App::doneIndexOf(const Button &b) const
 {
     for (size_t i = 0; i < done_.size(); ++i) {
-        if (&done_[i]->restore != &b) {
-            continue;
+        if (&done_[i]->restore == &b || &done_[i]->remove == &b) {
+            return static_cast<int>(i);
         }
-        const std::wstring text = done_[i]->text;
-        doneStore_.removeAt(done_.size() - 1 - i); // done_ 与文件中的顺序相反
-        saveDone();
-        loadDone();
-        onDoneChanged();
-        addTodo(text, true);
+    }
+    return -1;
+}
+
+void App::restoreDone(const Button &b)
+{
+    const int i = doneIndexOf(b);
+    if (i < 0) {
         return;
     }
+    const std::wstring text = done_[i]->text;
+    doneStore_.removeAt(done_.size() - 1 - i); // done_ 与文件中的顺序相反
+    saveDone();
+    loadDone();
+    onDoneChanged();
+    addTodo(text, true);
+}
+
+void App::deleteDone(const Button &b)
+{
+    const int i = doneIndexOf(b);
+    if (i < 0) {
+        return;
+    }
+    doneStore_.removeAt(done_.size() - 1 - i);
+    saveDone();
+    loadDone();
+    onDoneChanged();
 }
 
 void App::pruneDone()
@@ -1192,7 +1258,7 @@ void App::remeasure()
         todoCard_.height.setNow(todoCardHeight());
     }
     for (auto &item : done_) {
-        item->lines = fonts.wrappedLines(item->text, FontId::SNormal, kTodoTextW);
+        item->lines = fonts.wrappedLines(item->text, FontId::SNormal, kDoneTextW);
     }
     if (doneCard_.open) {
         doneCard_.height.setNow(doneCardHeight());
@@ -1412,6 +1478,13 @@ void App::updateEditPopup()
         editPlaced_ = r;
         editShown_ = true;
     }
+    if (focusEditPending_) {
+        focusEditPending_ = false;
+        SetForegroundWindow(editHost_);
+        SetFocus(edit_);
+        const int len = GetWindowTextLengthW(edit_);
+        SendMessageW(edit_, EM_SETSEL, len, len); // 光标放到末尾
+    }
 }
 
 std::wstring App::takeEditText()
@@ -1498,6 +1571,52 @@ void App::showHeaderMenu()
     } else if (cmd == 2) {
         quit();
     }
+}
+
+void App::showTodoMenu(TodoItem &item)
+{
+    POINT pt{};
+    GetCursorPos(&pt);
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 1, L"修改");
+    SetForegroundWindow(hwnd_);
+    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if (cmd == 1) {
+        beginEdit(item);
+    }
+}
+
+void App::beginEdit(TodoItem &item)
+{
+    editing_ = &item;
+    confirm_.hint = L"确认修改";
+    // EDIT 控件的换行是 \r\n
+    std::wstring text;
+    for (wchar_t ch : item.text) {
+        if (ch == L'\n') {
+            text.push_back(L'\r');
+        }
+        text.push_back(ch);
+    }
+    SetWindowTextW(edit_, text.c_str());
+    focusEditPending_ = true;
+    if (!addBtn_.checked) {
+        setChecked(addBtn_, true);
+    }
+    requestFrames();
+    updateEditPopup(); // 面板已展开时立即获得焦点；否则等展开后再给
+}
+
+void App::endEdit()
+{
+    if (editing_ != nullptr) {
+        editing_ = nullptr;
+        SetWindowTextW(edit_, L""); // 修改中的文字不留给下一次"添加"
+    }
+    confirm_.hint = L"确认并添加";
+    focusEditPending_ = false;
 }
 
 void App::showTrayMenu()

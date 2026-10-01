@@ -7,7 +7,9 @@
 //    设置面板      深色模式 / 锁定位置
 //    添加新待办    输入框 + 确认 / 取消
 //    全部待办      复选框 + 文字；勾选后鼠标移出面板即移入"已完成"；"全部完成"
-//    已完成        最近完成的待办（默认保留 365 天），可恢复为待办；滚轮滚动
+//    已完成        最近完成的待办（默认保留 365 天），可恢复为待办或删除；滚轮滚动
+//
+//  右键待办条目可修改其内容：复用"添加新待办"面板，标题改为"修改待办"。
 //
 //  整个窗口是一个分层窗口（WS_EX_LAYERED），所有内容用 GDI+ 画进一块预乘 alpha
 //  的位图，再用 UpdateLayeredWindow 提交——没有任何子控件。唯一的例外是输入框：
@@ -41,6 +43,7 @@ enum class Action {
     LockPosition,
     TodoCheck,
     Restore,
+    DeleteDone,
 };
 
 enum class ButtonKind {
@@ -93,6 +96,7 @@ struct TodoItem
     std::wstring text;
     Button check;
     int lines = 1;
+    Gdiplus::RectF row; ///< 整行区域（逻辑坐标），用于右键命中
 };
 
 struct DoneItem
@@ -101,6 +105,7 @@ struct DoneItem
     int64_t time = 0;
     std::wstring when; ///< 显示用的完成时间
     Button restore;
+    Button remove;
     int lines = 1;
 };
 
@@ -164,6 +169,8 @@ private:
     void removeCheckedTodos();
     void loadDone();
     void restoreDone(const Button &b);
+    void deleteDone(const Button &b);
+    int doneIndexOf(const Button &b) const;
     void pruneDone();
     void onDoneChanged();
     void scrollDone(float delta);
@@ -192,6 +199,9 @@ private:
     void removeTrayIcon();
     void showTrayMenu();
     void showHeaderMenu(); ///< 头部右键菜单：隐藏到托盘 / 退出程序
+    void showTodoMenu(TodoItem &item); ///< 待办右键菜单：修改
+    void beginEdit(TodoItem &item);
+    void endEdit();
     void toggleVisible();
 
     HINSTANCE instance_ = nullptr;
@@ -250,6 +260,8 @@ private:
     HBRUSH editBrush_ = nullptr;
     RECT editPlaced_{};
     bool editShown_ = false;
+    bool focusEditPending_ = false; ///< 输入框显示出来后把焦点交给它
+    TodoItem *editing_ = nullptr;   ///< 正在修改的待办；为空时面板用于添加新待办
 
     // 托盘
     UINT taskbarCreatedMsg_ = 0;
