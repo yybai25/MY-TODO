@@ -155,6 +155,8 @@ bool App::init(HINSTANCE instance)
     setupButton(settingsBtn_, Action::Settings, ButtonKind::Toggle, L"", Icon::MenuBurger, L"设置");
     setupButton(doneBtn_, Action::Done, ButtonKind::Toggle, L"", Icon::Clock, L"已完成");
     setupButton(completeAll_, Action::CompleteAll, ButtonKind::Simple, L"", Icon::ListCheck, L"全部完成");
+    setupButton(clearDone_, Action::ClearDone, ButtonKind::Simple, L"全部清除");
+    clearDone_.font = FontId::SNormal;
     setupButton(confirm_, Action::Confirm, ButtonKind::Simple, L"", Icon::Check, L"确认并添加");
     setupButton(cancel_, Action::Cancel, ButtonKind::Simple, L"", Icon::Cross, L"取消");
     setupButton(darkSwitch_, Action::DarkMode, ButtonKind::Switch);
@@ -384,10 +386,11 @@ float App::todoCardHeight() const
     for (const auto &item : todos_) {
         body += itemHeight(*item);
     }
-    if (!todos_.empty()) {
-        body += 8.0f * (todos_.size() - 1);
+    if (todos_.empty()) {
+        return 64 + kDoneEmptyH + 16; // "当前没有待办哦"
     }
-    return 64 + body + 64 + 3;
+    body += 8.0f * (todos_.size() - 1);
+    return 64 + body + 16;
 }
 
 int App::doneItemHeight(const DoneItem &item) const
@@ -470,7 +473,7 @@ void App::chooseDirection()
 std::vector<Button *> App::buttons()
 {
     std::vector<Button *> list = {&unfold_,     &doneBtn_, &addBtn_,  &settingsBtn_, &darkSwitch_,
-                                  &lockSwitch_, &cancel_,  &confirm_, &completeAll_};
+                                  &lockSwitch_, &cancel_,  &confirm_, &completeAll_, &clearDone_};
     for (auto &item : todos_) {
         list.push_back(&item->check);
     }
@@ -546,11 +549,18 @@ void App::layout()
             iy += ih + 8;
         }
         // 页脚贴着面板底部，面板展开/收起时随底边一起移动
-        place(completeAll_, Gdiplus::RectF(x0 + 308, todoY_ + h - 3 - 64 + 16, 32, 32), clip);
+        // "全部完成"在标题行最右侧；没有待办时不显示
+        place(completeAll_, Gdiplus::RectF(x0 + kBodyW - 32, todoY_ + 16, 32, 32), clip);
+        completeAll_.visible = completeAll_.visible && !todos_.empty();
     }
 
-    // ---- 已完成：列表区域可滚动，按钮的可点区域裁剪到列表区域内 ----
+    // ---- 已完成：标题行最右侧是"全部清除"；列表区域可滚动，按钮的可点区域裁剪到列表区域内 ----
     {
+        const float w = std::max(32.0f, clearDone_.textWidth + 24);
+        place(clearDone_, Gdiplus::RectF(x0 + kBodyW - w + 12, doneY_ + 16, w, 32),
+              Gdiplus::RectF(kPad, doneY_, kCardW, doneCard_.h()));
+        clearDone_.visible = clearDone_.visible && !done_.empty();
+
         Gdiplus::RectF body(kPad, doneY_ + 64, kCardW, doneBodyHeight());
         Gdiplus::RectF::Intersect(body, body, Gdiplus::RectF(kPad, doneY_, kCardW, doneCard_.h()));
         float iy = doneY_ + 64 - static_cast<float>(doneScroll_.cur[0]);
@@ -743,7 +753,7 @@ void App::render()
             c.setClip(card);
             drawCard(c, todoY_, todoCard_.h(), L"全部待办");
             if (todos_.empty()) {
-                fonts.draw(c, L"当前没有待办哦", FontId::SNormal, Gdiplus::RectF(kPad, todoY_, kCardW, 150),
+                fonts.draw(c, L"当前没有待办哦", FontId::SNormal, Gdiplus::RectF(kPad, todoY_ + 64, kCardW, kDoneEmptyH),
                            palette_.text3, false, true, true);
             }
             float iy = todoY_ + 64;
@@ -772,9 +782,12 @@ void App::render()
             drawCard(c, doneY_, doneCard_.h(), L"已完成");
             const std::wstring keep =
                 keepDays_ > 0 ? L"保留 " + std::to_wstring(keepDays_) + L" 天" : std::wstring(L"永久保留");
+            // 保留期限紧跟在标题之后，标题行最右侧是"全部清除"
+            const float tw = fonts.textWidth(L"已完成", FontId::MBold);
             const float kw = fonts.textWidth(keep, FontId::Caption);
-            fonts.draw(c, keep, FontId::Caption, Gdiplus::RectF(kPad + kCardW - kInset - kw, doneY_ + 16, kw + 1, 32),
-                       palette_.text2, false, false, true);
+            fonts.draw(c, keep, FontId::Caption, Gdiplus::RectF(x0 + tw + 12, doneY_ + 18, kw + 1, 32), palette_.text2,
+                       false, false, true);
+            drawButton(c, clearDone_);
 
             const float bodyH = doneBodyHeight();
             Gdiplus::RectF body(kPad, doneY_ + 64, kCardW, bodyH);
@@ -1084,11 +1097,19 @@ void App::click(Button &b)
     }
 
     switch (b.action) {
-    case Action::CompleteAll:
-        for (auto &item : todos_) {
-            setChecked(item->check, true);
+    case Action::CompleteAll: {
+        if (todos_.empty()) {
+            break;
+        }
+        const std::wstring n = std::to_wstring(todos_.size());
+        if (confirm({L"全部完成", L"将 " + n + L" 个待办全部标记为完成？完成后可以在\u201c已完成\u201d中恢复。", L"全部完成"})) {
+            for (auto &item : todos_) {
+                setChecked(item->check, true);
+            }
+            removeCheckedTodos(); // 已确认过，直接移入"已完成"，不必等鼠标移出面板
         }
         break;
+    }
     case Action::Confirm: {
         TodoItem *const target = editing_; // 收起面板会结束修改模式，先记下修改对象
         std::wstring text = takeEditText();
@@ -1118,7 +1139,35 @@ void App::click(Button &b)
         setChecked(addBtn_, false);
         break;
     case Action::Restore: restoreDone(b); break; // b 随条目一起被删除，之后不能再访问
-    case Action::DeleteDone: deleteDone(b); break; // 同上
+    case Action::DeleteDone: {
+        // 先记下条目本身：弹窗期间列表可能重建，b 随之失效
+        const int i = doneIndexOf(b);
+        if (i < 0) {
+            break;
+        }
+        const int64_t time = done_[i]->time;
+        const std::wstring text = done_[i]->text;
+        std::wstring shown = text.size() > 24 ? text.substr(0, 24) + L"\u2026" : text;
+        for (wchar_t &ch : shown) {
+            if (ch == L'\n') {
+                ch = L' ';
+            }
+        }
+        if (confirm({L"删除记录", L"确定删除\u201c" + shown + L"\u201d吗？删除后无法恢复。", L"删除"})) {
+            deleteDone(time, text);
+        }
+        break;
+    }
+    case Action::ClearDone: {
+        if (done_.empty()) {
+            break;
+        }
+        const std::wstring n = std::to_wstring(done_.size());
+        if (confirm({L"全部清除", L"将删除全部 " + n + L" 条已完成记录，删除后无法恢复。", L"全部清除"})) {
+            clearDone();
+        }
+        break;
+    }
     default: break;
     }
 }
@@ -1295,16 +1344,32 @@ void App::restoreDone(const Button &b)
     addTodo(text, true);
 }
 
-void App::deleteDone(const Button &b)
+void App::deleteDone(int64_t time, const std::wstring &text)
 {
-    const int i = doneIndexOf(b);
-    if (i < 0) {
-        return;
+    if (doneStore_.remove(time, text)) {
+        saveDone();
+        loadDone();
+        onDoneChanged();
     }
-    doneStore_.removeAt(done_.size() - 1 - i);
+}
+
+void App::clearDone()
+{
+    doneStore_.clear();
     saveDone();
     loadDone();
+    doneScroll_.setNow(0);
     onDoneChanged();
+}
+
+bool App::confirm(const ConfirmText &text)
+{
+    setHover(nullptr); // 收起提示框
+    pressed_ = nullptr;
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    const POINT center{windowOrigin().x + static_cast<LONG>(std::lround((kPad + kCardW / 2) * scale_)), cursor.y};
+    return showConfirm(instance_, center, text, palette_, scale_);
 }
 
 void App::pruneDone()
@@ -1379,7 +1444,7 @@ void App::applyTheme(bool animate)
     };
     const Group groups[] = {
         {{&doneBtn_, &addBtn_, &settingsBtn_}, clear, palette_.subtleSelected},
-        {{&unfold_, &completeAll_, &confirm_, &cancel_}, clear, clear},
+        {{&unfold_, &completeAll_, &confirm_, &cancel_, &clearDone_}, clear, clear},
     };
     for (const Group &group : groups) {
         for (Button *b : group.buttons) {

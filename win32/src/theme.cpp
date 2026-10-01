@@ -30,6 +30,8 @@ Palette makePalette(bool dark, bool acrylic, Argb accent)
         p.input = 0xFF1F1F1F;
         p.inputStroke = 0x12FFFFFF;
         p.inputBottom = 0x8BFFFFFF;
+        p.buttonFill = 0x0FFFFFFF;
+        p.buttonStroke = 0x12FFFFFF;
         p.tooltip = 0xFF2C2C2C;
         p.tooltipStroke = 0x33000000;
         p.divider = 0x15FFFFFF;
@@ -49,6 +51,8 @@ Palette makePalette(bool dark, bool acrylic, Argb accent)
         p.input = 0xFFFFFFFF;
         p.inputStroke = 0x0F000000;
         p.inputBottom = 0x72000000;
+        p.buttonFill = 0xB3FFFFFF;
+        p.buttonStroke = 0x1A000000;
         p.tooltip = 0xFFF9F9F9;
         p.tooltipStroke = 0x0F000000;
         p.divider = 0x14000000;

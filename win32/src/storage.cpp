@@ -343,6 +343,17 @@ void DoneStore::removeAt(size_t index)
     }
 }
 
+bool DoneStore::remove(int64_t time, const std::wstring &text)
+{
+    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        if (it->time == time && it->text == text) {
+            entries_.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool DoneStore::prune(int days, int64_t now)
 {
     if (days <= 0) {

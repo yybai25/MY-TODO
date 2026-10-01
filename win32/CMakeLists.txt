@@ -28,6 +28,7 @@ add_executable(MyTODOs WIN32
     src/system.cpp
     src/backdrop.cpp
     src/menu.cpp
+    src/confirm.cpp
 )
 
 target_compile_definitions(MyTODOs PRIVATE UNICODE _UNICODE)

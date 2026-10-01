@@ -36,7 +36,7 @@ cl /nologo /std:c++17 /O2 /MT /EHsc /utf-8 /W4 /DUNICODE /D_UNICODE ^
    /Fo"%ROOT%obj\\" /Fe"%ROOT%bin\MyTODOs.exe" ^
    "%ROOT%src\main.cpp" "%ROOT%src\app.cpp" "%ROOT%src\tooltip.cpp" "%ROOT%src\gfx.cpp" ^
    "%ROOT%src\icons.cpp" "%ROOT%src\storage.cpp" "%ROOT%src\theme.cpp" ^
-   "%ROOT%src\system.cpp" "%ROOT%src\backdrop.cpp" "%ROOT%src\menu.cpp" ^
+   "%ROOT%src\system.cpp" "%ROOT%src\backdrop.cpp" "%ROOT%src\menu.cpp" "%ROOT%src\confirm.cpp" ^
    /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib gdiplus.lib dwrite.lib shell32.lib shcore.lib dwmapi.lib advapi32.lib
 if errorlevel 1 exit /b 1
 

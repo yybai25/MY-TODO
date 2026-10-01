@@ -95,6 +95,9 @@ public:
     const std::vector<DoneEntry> &entries() const { return entries_; }
     void add(const std::wstring &text, int64_t time);
     void removeAt(size_t index);
+    /// 按完成时间与正文定位条目并删除（下标可能已因列表重建而失效）
+    bool remove(int64_t time, const std::wstring &text);
+    void clear() { entries_.clear(); }
 
     /// 删除早于 now - days 天的条目；days <= 0 表示永久保留。返回是否删除了条目
     bool prune(int days, int64_t now);

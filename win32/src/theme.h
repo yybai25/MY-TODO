@@ -38,6 +38,9 @@ struct Palette
     Argb inputStroke; ///< 输入框描边
     Argb inputBottom; ///< 输入框未聚焦时的底边
 
+    Argb buttonFill;   ///< 标准按钮（弹窗里的"取消"）底色
+    Argb buttonStroke; ///< 标准按钮描边
+
     Argb tooltip, tooltipStroke;
     Argb divider;
 };

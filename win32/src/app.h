@@ -23,6 +23,7 @@
 
 #include "anim.h"
 #include "backdrop.h"
+#include "confirm.h"
 #include "gfx.h"
 #include "icons.h"
 #include "storage.h"
@@ -45,6 +46,7 @@ enum class Action {
     TodoCheck,
     Restore,
     DeleteDone,
+    ClearDone,
 };
 
 enum class ButtonKind {
@@ -178,7 +180,11 @@ private:
     void removeCheckedTodos();
     void loadDone();
     void restoreDone(const Button &b);
-    void deleteDone(const Button &b);
+    void deleteDone(int64_t time, const std::wstring &text);
+    void clearDone();
+    /// 弹出确认框（水平居中于面板、垂直对准光标），确认返回 true。
+    /// 弹窗期间主窗口照常处理消息，列表可能被重建，调用前不要持有条目或按钮的引用
+    bool confirm(const ConfirmText &text);
     int doneIndexOf(const Button &b) const;
     void pruneDone();
     void onDoneChanged();
@@ -241,7 +247,7 @@ private:
 
     // 按钮
     Button unfold_, settingsBtn_, addBtn_, doneBtn_;
-    Button completeAll_, confirm_, cancel_;
+    Button completeAll_, confirm_, cancel_, clearDone_;
     Button darkSwitch_, lockSwitch_;
     std::vector<std::unique_ptr<TodoItem>> todos_;
     std::vector<std::unique_ptr<DoneItem>> done_; ///< 最新完成的在前
