@@ -261,12 +261,99 @@ void TodoStore::setTodos(const std::vector<std::wstring> &todos)
 
 std::wstring TodoStore::sanitize(std::wstring text)
 {
-    const std::wstring mark = startMark();
-    size_t pos;
-    while ((pos = text.find(mark)) != std::wstring::npos) {
-        text.erase(pos, mark.size());
+    for (const std::wstring mark : {std::wstring(startMark()), std::wstring(DoneStore::startMark())}) {
+        size_t pos;
+        while ((pos = text.find(mark)) != std::wstring::npos) {
+            text.erase(pos, mark.size());
+        }
     }
     return text;
+}
+
+int64_t unixNow()
+{
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    const int64_t ticks = (static_cast<int64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    return ticks / 10000000 - 11644473600LL; // 1601-01-01 起的 100ns 计数 -> Unix 秒
+}
+
+// ---------------------------------------------------------------------------
+//  DoneStore
+// ---------------------------------------------------------------------------
+DoneStore::DoneStore(std::wstring path)
+    : path_(std::move(path))
+{
+    read();
+}
+
+void DoneStore::read()
+{
+    entries_.clear();
+    std::string raw;
+    if (!readFile(path_, raw)) {
+        return;
+    }
+    const std::wstring content = fromUtf8(raw);
+    const std::wstring mark = startMark();
+    size_t pos = content.find(mark);
+    while (pos != std::wstring::npos) {
+        const size_t begin = pos + mark.size();
+        const size_t next = content.find(mark, begin);
+        const std::wstring chunk =
+            content.substr(begin, next == std::wstring::npos ? std::wstring::npos : next - begin);
+        pos = next;
+
+        DoneEntry entry;
+        const size_t bar = chunk.find(L'|');
+        wchar_t *end = nullptr;
+        const long long t = bar == std::wstring::npos ? 0 : std::wcstoll(chunk.c_str(), &end, 10);
+        if (bar != std::wstring::npos && end == chunk.c_str() + bar) {
+            entry.time = t;
+            entry.text = chunk.substr(bar + 1);
+        } else {
+            entry.time = unixNow(); // 时间戳缺失或损坏（手工编辑过）：按刚完成处理，不丢数据
+            entry.text = chunk;
+        }
+        entries_.push_back(std::move(entry));
+    }
+}
+
+bool DoneStore::write() const
+{
+    std::wstring text;
+    for (const DoneEntry &entry : entries_) {
+        text += startMark();
+        text += std::to_wstring(entry.time);
+        text += L'|';
+        text += TodoStore::sanitize(entry.text);
+    }
+    return atomicWrite(path_, toUtf8(text));
+}
+
+void DoneStore::add(const std::wstring &text, int64_t time)
+{
+    entries_.push_back(DoneEntry{TodoStore::sanitize(text), time});
+}
+
+void DoneStore::removeAt(size_t index)
+{
+    if (index < entries_.size()) {
+        entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(index));
+    }
+}
+
+bool DoneStore::prune(int days, int64_t now)
+{
+    if (days <= 0) {
+        return false;
+    }
+    const int64_t cutoff = now - static_cast<int64_t>(days) * 86400;
+    const size_t before = entries_.size();
+    entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+                                  [&](const DoneEntry &e) { return e.time < cutoff; }),
+                   entries_.end());
+    return entries_.size() != before;
 }
 
 } // namespace todo

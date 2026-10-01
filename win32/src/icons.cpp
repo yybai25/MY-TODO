@@ -56,6 +56,18 @@ const char *const kCalendar[] = {
     ".025-1.414Z",
 };
 
+/// 时钟：外圈与内圈反向环绕形成 2px 圆环，再加两根圆头指针
+const char *const kClock[] = {
+    "M12,0A12,12,0,1,0,24,12,12.013,12.013,0,0,0,12,0Zm0,22A10,10,0,1,1,22,12,10.011,10.011,0,0,1,12,22Z",
+    "M12,6a1,1,0,0,0-1,1v5a1,1,0,0,0,.293.707l3,3a1,1,0,0,0,1.414-1.414L13,11.586V7A1,1,0,0,0,12,6Z",
+};
+
+/// 撤销箭头：左侧圆头尖角 + 向右再绕回的 U 形箭身（两段同向环绕，叠加处仍为实心）
+const char *const kUndo[] = {
+    "M5.293,1.293l-5,5a1,1,0,0,0,0,1.414l5,5a1,1,0,0,0,1.414-1.414L2.414,7,6.707,2.707A1,1,0,0,0,5.293,1.293Z",
+    "M2,8H15a5.5,5.5,0,0,1,0,11H8a1,1,0,0,0,0,2H15a7.5,7.5,0,0,0,0-15H2Z",
+};
+
 // ---------------------------------------------------------------------------
 //  SVG path 数据解析
 // ---------------------------------------------------------------------------
@@ -380,6 +392,8 @@ Gdiplus::GraphicsPath *pathFor(Icon icon)
         case Icon::ListCheck: cache[i] = build(kListCheck); break;
         case Icon::MenuBurger: cache[i] = build(kMenuBurger); break;
         case Icon::Calendar: cache[i] = build(kCalendar); break;
+        case Icon::Clock: cache[i] = build(kClock); break;
+        case Icon::Undo: cache[i] = build(kUndo); break;
         default: break;
         }
     }

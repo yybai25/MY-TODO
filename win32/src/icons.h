@@ -1,7 +1,7 @@
 // ============================================================================
 //  icons.h
 //
-//  本应用用到的 6 个图标（5 个 FlatIcon 图标 + 头部内联的日历图标）。
+//  本应用用到的 8 个图标（5 个 FlatIcon 图标 + 头部内联的日历图标 + 2 个同风格的手绘图标）。
 //
 //  Qt 版用 QtSvg 渲染 SVG 文本；这里不引入任何 SVG 库，而是直接解析图标里的
 //  path 数据（M/L/H/V/C/S/Q/T/A/Z 及其相对形式）与 rect 元素，
@@ -21,6 +21,8 @@ enum class Icon {
     ListCheck,  ///< fi-rr-list-check：全部完成
     MenuBurger, ///< fi-rr-menu-burger：设置
     Calendar,   ///< 头部日历图标
+    Clock,      ///< 已完成记录（本版新增，按 fi-rr 风格手绘：2px 线宽、圆头）
+    Undo,       ///< 恢复为待办（同上）
     None,
 };
 

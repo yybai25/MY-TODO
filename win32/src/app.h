@@ -3,10 +3,11 @@
 //
 //  主窗口。对应 Qt 版 ui.h/ui.cpp 中的 TODOApplication 及其各面板：
 //
-//    头部面板      日历图标 + "N个待办事项"（折叠/展开列表）+ 添加 + 设置
+//    头部面板      日历图标 + "N个待办事项"（折叠/展开列表）+ 已完成 + 添加 + 设置
 //    设置面板      深色模式 / 锁定位置
 //    添加新待办    输入框 + 确认 / 取消
-//    全部待办      复选框 + 文字；勾选后鼠标移出面板即删除；"全部完成"
+//    全部待办      复选框 + 文字；勾选后鼠标移出面板即移入"已完成"；"全部完成"
+//    已完成        最近完成的待办（默认保留 365 天），可恢复为待办；滚轮滚动
 //
 //  整个窗口是一个分层窗口（WS_EX_LAYERED），所有内容用 GDI+ 画进一块预乘 alpha
 //  的位图，再用 UpdateLayeredWindow 提交——没有任何子控件。唯一的例外是输入框：
@@ -32,12 +33,14 @@ enum class Action {
     Unfold,
     Settings,
     Add,
+    Done,
     CompleteAll,
     Confirm,
     Cancel,
     DarkMode,
     LockPosition,
     TodoCheck,
+    Restore,
 };
 
 enum class ButtonKind {
@@ -92,6 +95,15 @@ struct TodoItem
     int lines = 1;
 };
 
+struct DoneItem
+{
+    std::wstring text;
+    int64_t time = 0;
+    std::wstring when; ///< 显示用的完成时间
+    Button restore;
+    int lines = 1;
+};
+
 struct Card
 {
     ExpAnim height{1, step::WIDGET_FACTOR, step::WIDGET_BIAS};
@@ -122,6 +134,11 @@ private:
     float windowHeight() const;
     float todoCardHeight() const;
     int itemHeight(const TodoItem &item) const;
+    int doneItemHeight(const DoneItem &item) const;
+    float doneContentHeight() const;
+    float doneBodyHeight() const;
+    float doneCardHeight() const;
+    float doneMaxScroll() const;
 
     // ---- 帧循环 ----
     void requestFrames();
@@ -145,6 +162,12 @@ private:
     void setCardOpen(Card &card, bool open, float fullHeight);
     void addTodo(const std::wstring &text, bool persist);
     void removeCheckedTodos();
+    void loadDone();
+    void restoreDone(const Button &b);
+    void pruneDone();
+    void onDoneChanged();
+    void scrollDone(float delta);
+    void saveDone();
     void updateCount();
     void saveTodos();
     void saveSettings();
@@ -178,6 +201,8 @@ private:
 
     Settings settings_;
     TodoStore store_;
+    DoneStore doneStore_;
+    int keepDays_ = 365;
     bool dark_ = false;
     bool locked_ = false;
     Palette palette_{};
@@ -189,15 +214,18 @@ private:
     Card settingsCard_;
     Card addCard_;
     Card todoCard_;
+    Card doneCard_;
 
     // 按钮
-    Button unfold_, settingsBtn_, addBtn_;
+    Button unfold_, settingsBtn_, addBtn_, doneBtn_;
     Button completeAll_, confirm_, cancel_;
     Button darkSwitch_, lockSwitch_;
     std::vector<std::unique_ptr<TodoItem>> todos_;
+    std::vector<std::unique_ptr<DoneItem>> done_; ///< 最新完成的在前
 
     // 布局结果（逻辑坐标）
-    float settingsY_ = 0, addY_ = 0, todoY_ = 0;
+    float settingsY_ = 0, addY_ = 0, todoY_ = 0, doneY_ = 0;
+    ExpAnim doneScroll_{1, step::WIDGET_FACTOR, step::WIDGET_BIAS}; ///< 已完成列表的滚动偏移
     Gdiplus::RectF editRect_;
 
     // 交互状态

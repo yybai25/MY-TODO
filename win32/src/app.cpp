@@ -3,7 +3,9 @@
 #include <shellapi.h>
 #include <shellscalingapi.h>
 
+#include <climits>
 #include <cmath>
+#include <ctime>
 
 namespace todo {
 
@@ -25,6 +27,10 @@ constexpr float kRowPitch = 106; ///< 设置项之间再隔 8
 constexpr float kAddCardH = 200;
 constexpr float kTodoTextW = 292; ///< 待办文字宽度：条目宽 340 - 48
 constexpr float kTodoTextX = 52;  ///< 复选框（20 + 8 + 空格宽）+ 间距 16
+constexpr float kDoneMaxBody = 360; ///< 已完成列表的最大可见高度，超出部分滚轮滚动
+constexpr float kDoneEmptyH = 40;   ///< 已完成列表为空时提示文字所占高度
+constexpr float kWheelStep = 57;    ///< 滚轮每格滚动的距离（约一条单行记录）
+constexpr int kDefaultKeepDays = 365;
 
 // 阴影：由 Qt 版截图实测标定（blurRadius 48，颜色 #50000000）
 constexpr float kShadowTau = 8.0f;
@@ -82,6 +88,24 @@ COLORREF composite(Argb fg, Argb bg)
     return RGB(ch(16), ch(8), ch(0));
 }
 
+/// 完成时间的显示文字：今年的显示到分钟，往年的显示到日
+std::wstring formatDoneTime(int64_t t)
+{
+    const __time64_t when = t;
+    const __time64_t now = _time64(nullptr);
+    tm lt{}, nt{};
+    if (_localtime64_s(&lt, &when) != 0 || _localtime64_s(&nt, &now) != 0) {
+        return L"已完成";
+    }
+    wchar_t buf[64];
+    if (lt.tm_year == nt.tm_year) {
+        swprintf_s(buf, L"%d月%d日 %02d:%02d 完成", lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+    } else {
+        swprintf_s(buf, L"%d年%d月%d日 完成", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+    }
+    return buf;
+}
+
 float monitorScale(HMONITOR m)
 {
     UINT dx = 96, dy = 96;
@@ -96,6 +120,7 @@ float monitorScale(HMONITOR m)
 App::App()
     : settings_(L"./options.ini")
     , store_(L"./todos.ini")
+    , doneStore_(L"./done.ini")
 {
 }
 
@@ -111,12 +136,20 @@ bool App::init(HINSTANCE instance)
 
     dark_ = settings_.getBool(L"USE_DARK_MODE", false);
     locked_ = settings_.getBool(L"FIXED_POSITION", false);
+    keepDays_ = settings_.getInt(L"COMPLETED_KEEP_DAYS", INT_MIN);
+    if (keepDays_ == INT_MIN) {
+        // 首次运行时写入默认值，方便在 options.ini 里找到并修改（<= 0 表示永久保留）
+        keepDays_ = kDefaultKeepDays;
+        settings_.setInt(L"COMPLETED_KEEP_DAYS", keepDays_);
+        settings_.write();
+    }
     palette_ = makePalette(dark_);
 
     // ---- 按钮 ----
     setupButton(unfold_, Action::Unfold, ButtonKind::Toggle);
     setupButton(addBtn_, Action::Add, ButtonKind::Toggle, L"", Icon::AppsAdd, L"添加新待办");
     setupButton(settingsBtn_, Action::Settings, ButtonKind::Toggle, L"", Icon::MenuBurger, L"设置");
+    setupButton(doneBtn_, Action::Done, ButtonKind::Toggle, L"", Icon::Clock, L"已完成");
     setupButton(completeAll_, Action::CompleteAll, ButtonKind::Simple, L"", Icon::ListCheck, L"全部完成");
     setupButton(confirm_, Action::Confirm, ButtonKind::Simple, L"", Icon::Check, L"确认并添加");
     setupButton(cancel_, Action::Cancel, ButtonKind::Simple, L"", Icon::Cross, L"取消");
@@ -157,12 +190,17 @@ bool App::init(HINSTANCE instance)
     // ---- 初始状态：设置、添加面板收起，待办列表展开 ----
     settingsCard_.height.setNow(0);
     addCard_.height.setNow(0);
+    doneCard_.height.setNow(0);
     todoCard_.open = true;
 
     remeasure();
     for (const std::wstring &text : store_.todos()) {
         addTodo(text, false); // 内容与文件一致，载入时不写盘
     }
+    if (doneStore_.prune(keepDays_, unixNow())) {
+        saveDone();
+    }
+    loadDone();
     todoCard_.height.setNow(todoCardHeight());
     updateCount();
     applyTheme(false);
@@ -240,6 +278,15 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)
             showHeaderMenu();
         }
         return 0;
+    case WM_MOUSEWHEEL: {
+        // 滚轮消息带的是屏幕坐标
+        const float x = (static_cast<short>(LOWORD(lp)) - static_cast<float>(pos_.cur[0])) / scale_;
+        const float y = (static_cast<short>(HIWORD(lp)) - static_cast<float>(pos_.cur[1])) / scale_;
+        if (doneCard_.h() > 0 && Gdiplus::RectF(kPad, doneY_, kCardW, doneCard_.h()).Contains(x, y)) {
+            scrollDone(-GET_WHEEL_DELTA_WPARAM(wp) / static_cast<float>(WHEEL_DELTA) * kWheelStep);
+        }
+        return 0;
+    }
     case WM_MOUSELEAVE:
         onMouseLeave();
         return 0;
@@ -269,6 +316,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_QUERYENDSESSION:
+        removeCheckedTodos(); // 已勾选但还没移出面板的条目也记入"已完成"
         saveTodos();
         saveSettings();
         return TRUE;
@@ -312,18 +360,56 @@ float App::todoCardHeight() const
     return 64 + body + 64 + 3;
 }
 
+int App::doneItemHeight(const DoneItem &item) const
+{
+    // 正文若干行 + 间隔 2 + 一行完成时间，上下各留 4
+    const float lineH = Fonts::instance().lineHeight(FontId::SNormal);
+    return static_cast<int>((item.lines + 1) * lineH + 10);
+}
+
+float App::doneContentHeight() const
+{
+    float h = 0;
+    for (const auto &item : done_) {
+        h += doneItemHeight(*item);
+    }
+    if (!done_.empty()) {
+        h += 8.0f * (done_.size() - 1);
+    }
+    return h;
+}
+
+float App::doneBodyHeight() const
+{
+    return done_.empty() ? kDoneEmptyH : std::min(doneContentHeight(), kDoneMaxBody);
+}
+
+float App::doneCardHeight() const
+{
+    return 64 + doneBodyHeight() + 24 + 3;
+}
+
+float App::doneMaxScroll() const
+{
+    return std::max(0.0f, doneContentHeight() - doneBodyHeight());
+}
+
 float App::windowHeight() const
 {
-    // 与 Qt 版 TODOApplication::adjustSize 相同的公式
-    return kHeaderH + 12 + settingsCard_.h() + 12 + addCard_.h() + 12 + todoCard_.h() + 2 * kPad;
+    // 与 Qt 版 TODOApplication::adjustSize 相同的公式，再加上"已完成"面板
+    return kHeaderH + 12 + settingsCard_.h() + 12 + addCard_.h() + 12 + todoCard_.h() + 12 + doneCard_.h()
+           + 2 * kPad;
 }
 
 std::vector<Button *> App::buttons()
 {
-    std::vector<Button *> list = {&unfold_,  &addBtn_,  &settingsBtn_, &darkSwitch_,
-                                  &lockSwitch_, &cancel_, &confirm_,     &completeAll_};
+    std::vector<Button *> list = {&unfold_,     &doneBtn_, &addBtn_,  &settingsBtn_, &darkSwitch_,
+                                  &lockSwitch_, &cancel_,  &confirm_, &completeAll_};
     for (auto &item : todos_) {
         list.push_back(&item->check);
+    }
+    for (auto &item : done_) {
+        list.push_back(&item->restore);
     }
     return list;
 }
@@ -333,6 +419,7 @@ void App::layout()
     // ---- 头部 ----
     const Gdiplus::RectF headerClip(kPad, kPad, kCardW, kHeaderH);
     place(unfold_, Gdiplus::RectF(kPad + 52, kPad + 8, std::max(32.0f, unfold_.textWidth + 24), 32), headerClip);
+    place(doneBtn_, Gdiplus::RectF(kPad + 260, kPad + 8, 32, 32), headerClip);
     place(addBtn_, Gdiplus::RectF(kPad + 308, kPad + 8, 32, 32), headerClip);
     place(settingsBtn_, Gdiplus::RectF(kPad + 356, kPad + 8, 32, 32), headerClip);
 
@@ -342,6 +429,8 @@ void App::layout()
     addY_ = y;
     y += addCard_.h() + addCard_.placeholder();
     todoY_ = y;
+    y += todoCard_.h() + todoCard_.placeholder();
+    doneY_ = y;
 
     const float x0 = kPad + kInset;
 
@@ -373,6 +462,18 @@ void App::layout()
         }
         // 页脚贴着面板底部，面板展开/收起时随底边一起移动
         place(completeAll_, Gdiplus::RectF(x0 + 308, todoY_ + h - 3 - 64 + 16, 32, 32), clip);
+    }
+
+    // ---- 已完成：列表区域可滚动，按钮的可点区域裁剪到列表区域内 ----
+    {
+        Gdiplus::RectF body(kPad, doneY_ + 64, kCardW, doneBodyHeight());
+        Gdiplus::RectF::Intersect(body, body, Gdiplus::RectF(kPad, doneY_, kCardW, doneCard_.h()));
+        float iy = doneY_ + 64 - static_cast<float>(doneScroll_.cur[0]);
+        for (auto &item : done_) {
+            const int h = doneItemHeight(*item);
+            place(item->restore, Gdiplus::RectF(x0 + 308, iy + (h - 32) / 2.0f, 32, 32), body);
+            iy += h + 8;
+        }
     }
 }
 
@@ -474,6 +575,7 @@ void App::render()
     addShadow(settingsY_, settingsCard_.h());
     addShadow(addY_, addCard_.h());
     addShadow(todoY_, todoCard_.h());
+    addShadow(doneY_, doneCard_.h());
     paintShadows(surface_, shadows, kShadowTau * s, kShadowStrength);
 
     {
@@ -493,6 +595,7 @@ void App::render()
         strokeRoundRect(g, Gdiplus::RectF(kPad, kPad, kCardW, 48), 8, palette_.border);
         fillIcon(g, Icon::Calendar, Gdiplus::RectF(kPad + 24, kPad + 16, 16, 16), palette_.svg);
         drawButton(c, unfold_);
+        drawButton(c, doneBtn_);
         drawButton(c, addBtn_);
         drawButton(c, settingsBtn_);
 
@@ -552,6 +655,52 @@ void App::render()
             drawButton(c, completeAll_);
             c.setClip(whole);
         }
+
+        // ---- 已完成 ----
+        if (doneCard_.h() > 0) {
+            const Gdiplus::RectF card(kPad, doneY_, kCardW, doneCard_.h());
+            c.setClip(card);
+            drawCard(c, doneY_, doneCard_.h(), L"已完成");
+            const std::wstring keep =
+                keepDays_ > 0 ? L"保留 " + std::to_wstring(keepDays_) + L" 天" : std::wstring(L"永久保留");
+            const float kw = fonts.textWidth(keep, FontId::SNormal);
+            fonts.draw(c, keep, FontId::SNormal,
+                       Gdiplus::RectF(kPad + kCardW - kInset - kw, doneY_ + 16, kw + 1, 32), palette_.textD, false,
+                       false, true);
+
+            const float bodyH = doneBodyHeight();
+            Gdiplus::RectF body(kPad, doneY_ + 64, kCardW, bodyH);
+            Gdiplus::RectF::Intersect(body, body, card);
+            if (done_.empty()) {
+                fonts.draw(c, L"还没有已完成的待办", FontId::SNormal,
+                           Gdiplus::RectF(kPad, doneY_ + 64, kCardW, kDoneEmptyH), palette_.textE, false, true, true);
+            }
+            const float lineH = fonts.lineHeight(FontId::SNormal);
+            float iy = doneY_ + 64 - static_cast<float>(doneScroll_.cur[0]);
+            for (const auto &item : done_) {
+                const int h = doneItemHeight(*item);
+                if (iy + h > body.Y && iy < body.Y + body.Height) {
+                    c.setClip(body);
+                    fonts.draw(c, item->text, FontId::SNormal,
+                               Gdiplus::RectF(x0, iy + 4, kTodoTextW, item->lines * lineH + 1), palette_.textB, true);
+                    fonts.draw(c, item->when, FontId::SNormal,
+                               Gdiplus::RectF(x0, iy + 6 + item->lines * lineH, kTodoTextW, lineH + 1),
+                               palette_.textD);
+                    drawButton(c, item->restore);
+                }
+                iy += h + 8;
+            }
+            // 内容超出可见高度时画一条细滚动条
+            const float content = doneContentHeight();
+            if (content > bodyH && bodyH > 0) {
+                c.setClip(body);
+                const float thumbH = std::max(24.0f, bodyH * bodyH / content);
+                const float t = static_cast<float>(doneScroll_.cur[0]) / (content - bodyH);
+                fillRoundRect(g, Gdiplus::RectF(kPad + kCardW - 12, doneY_ + 64 + t * (bodyH - thumbH), 4, thumbH),
+                              2, transparency(palette_.textD, 0.5));
+            }
+            c.setClip(whole);
+        }
         g.Flush(Gdiplus::FlushIntentionSync);
     }
 
@@ -582,6 +731,8 @@ void App::onFrame()
     settingsCard_.height.step();
     addCard_.height.step();
     todoCard_.height.step();
+    doneCard_.height.step();
+    doneScroll_.step();
 
     if (pos_.active()) {
         pos_.step();
@@ -606,7 +757,7 @@ void App::onFrame()
         active = active || b->animating();
     }
     active = active || settingsCard_.height.active() || addCard_.height.active() || todoCard_.height.active()
-             || pos_.active();
+             || doneCard_.height.active() || doneScroll_.active() || pos_.active();
     if (!active) {
         KillTimer(hwnd_, kTimerId);
         timerOn_ = false;
@@ -716,6 +867,11 @@ void App::onMouseUp(float x, float y)
     pressed_ = nullptr;
     dragging_ = false;
     ReleaseCapture();
+    if (mouseInside_) {
+        // 捕获鼠标会取消离开跟踪；重新登记，否则光标直接跳出窗口时收不到 WM_MOUSELEAVE
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+        TrackMouseEvent(&tme);
+    }
 
     if (b != nullptr && b->hit(x, y)) {
         click(*b);
@@ -776,6 +932,7 @@ void App::click(Button &b)
         takeEditText();
         setChecked(addBtn_, false);
         break;
+    case Action::Restore: restoreDone(b); break; // b 随条目一起被删除，之后不能再访问
     default: break;
     }
 }
@@ -802,6 +959,13 @@ void App::onToggled(Button &b)
     case Action::Unfold: setCardOpen(todoCard_, b.checked, todoCardHeight()); break;
     case Action::Settings: setCardOpen(settingsCard_, b.checked, settingsCardHeight()); break;
     case Action::Add: setCardOpen(addCard_, b.checked, kAddCardH); break;
+    case Action::Done:
+        if (b.checked) {
+            pruneDone(); // 程序可能连续运行很多天，打开时再清理一次过期记录
+            doneScroll_.setNow(0);
+        }
+        setCardOpen(doneCard_, b.checked, doneCardHeight());
+        break;
     case Action::DarkMode:
         dark_ = b.checked;
         applyTheme(true);
@@ -849,8 +1013,10 @@ void App::addTodo(const std::wstring &text, bool persist)
 
 void App::removeCheckedTodos()
 {
-    const auto removed = std::remove_if(todos_.begin(), todos_.end(),
-                                        [](const std::unique_ptr<TodoItem> &item) { return item->check.checked; });
+    // 用 stable_partition 而不是 remove_if：后者会让尾部变成被移走的空指针，下面还要读取这些条目
+    const auto removed = std::stable_partition(todos_.begin(), todos_.end(), [](const std::unique_ptr<TodoItem> &item) {
+        return !item->check.checked;
+    });
     if (removed == todos_.end()) {
         return;
     }
@@ -862,14 +1028,98 @@ void App::removeCheckedTodos()
             pressed_ = nullptr;
         }
     }
+    // 移入"已完成"：同一批完成的条目按列表顺序排列，新完成的显示在最前
+    const int64_t now = unixNow();
+    for (auto it = removed; it != todos_.end(); ++it) {
+        doneStore_.add((*it)->text, now);
+    }
     todos_.erase(removed, todos_.end());
     saveTodos(); // 勾选即"完成"，移除后立刻落盘
+    doneStore_.prune(keepDays_, now);
+    saveDone();
+    loadDone();
+    onDoneChanged();
 
     if (todoCard_.open) {
         todoCard_.height.setTarget(todoCardHeight());
     }
     updateCount();
     requestFrames();
+}
+
+void App::loadDone()
+{
+    for (auto &item : done_) {
+        if (hover_ == &item->restore) {
+            setHover(nullptr);
+        }
+        if (pressed_ == &item->restore) {
+            pressed_ = nullptr;
+        }
+    }
+    done_.clear();
+    Fonts &fonts = Fonts::instance();
+    const auto &entries = doneStore_.entries();
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        auto item = std::make_unique<DoneItem>();
+        item->text = it->text;
+        item->time = it->time;
+        item->when = formatDoneTime(it->time);
+        item->lines = fonts.wrappedLines(it->text, FontId::SNormal, kTodoTextW);
+        setupButton(item->restore, Action::Restore, ButtonKind::Simple, L"", Icon::Undo, L"恢复为待办");
+        done_.push_back(std::move(item));
+    }
+}
+
+void App::restoreDone(const Button &b)
+{
+    for (size_t i = 0; i < done_.size(); ++i) {
+        if (&done_[i]->restore != &b) {
+            continue;
+        }
+        const std::wstring text = done_[i]->text;
+        doneStore_.removeAt(done_.size() - 1 - i); // done_ 与文件中的顺序相反
+        saveDone();
+        loadDone();
+        onDoneChanged();
+        addTodo(text, true);
+        return;
+    }
+}
+
+void App::pruneDone()
+{
+    if (doneStore_.prune(keepDays_, unixNow())) {
+        saveDone();
+        loadDone();
+        onDoneChanged();
+    }
+}
+
+void App::onDoneChanged()
+{
+    if (doneCard_.open) {
+        doneCard_.height.setTarget(doneCardHeight());
+    }
+    const double maxScroll = doneMaxScroll();
+    if (doneScroll_.tgt[0] > maxScroll) {
+        doneScroll_.setTarget(maxScroll);
+    }
+    requestFrames();
+}
+
+void App::scrollDone(float delta)
+{
+    const double target = std::max(0.0, std::min<double>(doneMaxScroll(), doneScroll_.tgt[0] + delta));
+    if (target != doneScroll_.tgt[0]) {
+        doneScroll_.setTarget(target);
+        requestFrames();
+    }
+}
+
+void App::saveDone()
+{
+    doneStore_.write();
 }
 
 void App::updateCount()
@@ -907,7 +1157,7 @@ void App::applyTheme(bool animate)
         Argb off, on;
     };
     const Group groups[] = {
-        {{&unfold_, &addBtn_, &settingsBtn_}, palette_.toggleOffBg, palette_.toggleOnBg},
+        {{&unfold_, &doneBtn_, &addBtn_, &settingsBtn_}, palette_.toggleOffBg, palette_.toggleOnBg},
         {{&completeAll_, &confirm_, &cancel_}, 0x00FFFFFF, 0x00FFFFFF},
     };
     for (const Group &group : groups) {
@@ -941,6 +1191,12 @@ void App::remeasure()
     if (todoCard_.open) {
         todoCard_.height.setNow(todoCardHeight());
     }
+    for (auto &item : done_) {
+        item->lines = fonts.wrappedLines(item->text, FontId::SNormal, kTodoTextW);
+    }
+    if (doneCard_.open) {
+        doneCard_.height.setNow(doneCardHeight());
+    }
 }
 
 void App::quit()
@@ -949,6 +1205,7 @@ void App::quit()
         return;
     }
     // 退出时再保存一次作为兜底；真正的保障是每次改动后的即时保存
+    removeCheckedTodos(); // 已勾选但还没移出面板的条目也记入"已完成"
     saveTodos();
     saveSettings();
     quitting_ = true;
