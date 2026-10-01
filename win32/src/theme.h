@@ -28,7 +28,6 @@ struct Palette
     Argb switchActivate;
     Argb buttonHover;
     Argb buttonFlash;
-    Argb simpleButtonBg;
     Argb toggleOffBg;
     Argb toggleOnBg;
 };

@@ -4,7 +4,7 @@
 //  主窗口。对应 Qt 版 ui.h/ui.cpp 中的 TODOApplication 及其各面板：
 //
 //    头部面板      日历图标 + "N个待办事项"（折叠/展开列表）+ 添加 + 设置
-//    设置面板      深色模式 / 锁定位置 / 退出程序 / 外部链接
+//    设置面板      深色模式 / 锁定位置
 //    添加新待办    输入框 + 确认 / 取消
 //    全部待办      复选框 + 文字；勾选后鼠标移出面板即删除；"全部完成"
 //
@@ -35,13 +35,6 @@ enum class Action {
     CompleteAll,
     Confirm,
     Cancel,
-    Quit,
-    Flaticon,
-    License,
-    Github,
-    Bilibili,
-    Donation,
-    SiliconUI,
     DarkMode,
     LockPosition,
     TodoCheck,
@@ -74,7 +67,6 @@ struct Button
 
     std::wstring text;
     FontId font = FontId::SBold;
-    bool dimText = false; ///< 使用 TEXT_E（"基于 PyQt-SiliconUI 编写"）
     float textWidth = 0;
     Icon icon = Icon::None;
     std::wstring hint;
@@ -158,7 +150,6 @@ private:
     void saveSettings();
     void applyTheme(bool animate);
     void remeasure();
-    void openUrl(const wchar_t *url);
     void quit();
 
     // ---- 窗口位置 ----
@@ -202,8 +193,7 @@ private:
     // 按钮
     Button unfold_, settingsBtn_, addBtn_;
     Button completeAll_, confirm_, cancel_;
-    Button darkSwitch_, lockSwitch_, quitBtn_;
-    Button flaticon_, license_, github_, bilibili_, donation_, siliconUi_;
+    Button darkSwitch_, lockSwitch_;
     std::vector<std::unique_ptr<TodoItem>> todos_;
 
     // 布局结果（逻辑坐标）

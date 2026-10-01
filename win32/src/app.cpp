@@ -30,22 +30,18 @@ constexpr float kTodoTextX = 52;  ///< 复选框（20 + 8 + 空格宽）+ 间距
 constexpr float kShadowTau = 8.0f;
 constexpr float kShadowStrength = 0.43f;
 
+constexpr int kSettingRows = 2;
+
 constexpr float settingsCardHeight()
 {
-    // 头部 64 + 7 个设置项 + "基于 PyQt-SiliconUI 编写"(32) + 末尾占位 16 + 8 个间距 + 3
-    return 64 + 7 * kRowH + 32 + 16 + 8 * 8 + 3;
+    // 头部 64 + 2 个设置项 + 末尾占位 16 + 2 个间距 + 3
+    return 64 + kSettingRows * kRowH + 16 + kSettingRows * 8 + 3;
 }
 
-const wchar_t *const kRowTitles[7] = {L"深色模式", L"锁定位置", L"退出程序", L"第三方资源",
-                                      L"开源许可证", L"关于此软件", L"赞助作者"};
-const wchar_t *const kRowDescriptions[7] = {
+const wchar_t *const kRowTitles[kSettingRows] = {L"深色模式", L"锁定位置"};
+const wchar_t *const kRowDescriptions[kSettingRows] = {
     L"在深色主题的计算机上提供更佳的视觉效果",
     L"阻止拖动窗口以保持位置不变",
-    L"保存全部待办与设置后退出",
-    L"本项目使用了 FlatIcon 提供的图标",
-    L"本项目采用 GNU General Public License v3.0",
-    L"制作者 霏泠Ice 保留所有权利",
-    L"为爱发电，您的支持是我最大的动力",
 };
 
 void setupButton(Button &b, Action action, ButtonKind kind, const wchar_t *text = L"", Icon icon = Icon::None,
@@ -126,15 +122,6 @@ bool App::init(HINSTANCE instance)
     setupButton(cancel_, Action::Cancel, ButtonKind::Simple, L"", Icon::Cross, L"取消");
     setupButton(darkSwitch_, Action::DarkMode, ButtonKind::Switch);
     setupButton(lockSwitch_, Action::LockPosition, ButtonKind::Switch);
-    setupButton(quitBtn_, Action::Quit, ButtonKind::Simple, L"退出");
-    setupButton(flaticon_, Action::Flaticon, ButtonKind::Simple, L"前往 FlatIcon");
-    setupButton(license_, Action::License, ButtonKind::Simple, L"在 Github 上查看");
-    setupButton(github_, Action::Github, ButtonKind::Simple, L"Github 主页");
-    setupButton(bilibili_, Action::Bilibili, ButtonKind::Simple, L"哔哩哔哩 主页");
-    setupButton(donation_, Action::Donation, ButtonKind::Simple, L"在 Github 上扫码赞助");
-    setupButton(siliconUi_, Action::SiliconUI, ButtonKind::Simple, L"基于 PyQt-SiliconUI 编写");
-    siliconUi_.font = FontId::SNormal;
-    siliconUi_.dimText = true;
 
     unfold_.checked = true;
     darkSwitch_.checked = dark_;
@@ -333,9 +320,8 @@ float App::windowHeight() const
 
 std::vector<Button *> App::buttons()
 {
-    std::vector<Button *> list = {&unfold_,   &addBtn_,   &settingsBtn_, &darkSwitch_, &lockSwitch_,
-                                  &quitBtn_,  &flaticon_, &license_,     &github_,     &bilibili_,
-                                  &donation_, &siliconUi_, &cancel_,     &confirm_,    &completeAll_};
+    std::vector<Button *> list = {&unfold_,  &addBtn_,  &settingsBtn_, &darkSwitch_,
+                                  &lockSwitch_, &cancel_, &confirm_,     &completeAll_};
     for (auto &item : todos_) {
         list.push_back(&item->check);
     }
@@ -366,14 +352,6 @@ void App::layout()
         auto widgetY = [&](int row) { return y0 + row * kRowPitch + 48; };
         place(darkSwitch_, Gdiplus::RectF(x0, widgetY(0), 40, 32), clip);
         place(lockSwitch_, Gdiplus::RectF(x0, widgetY(1), 40, 32), clip);
-        place(quitBtn_, textButtonRect(quitBtn_, x0, widgetY(2)), clip);
-        place(flaticon_, textButtonRect(flaticon_, x0, widgetY(3)), clip);
-        place(license_, textButtonRect(license_, x0, widgetY(4)), clip);
-        place(github_, textButtonRect(github_, x0, widgetY(5)), clip);
-        place(bilibili_, textButtonRect(bilibili_, x0 + github_.rect.Width + 16, widgetY(5)), clip);
-        place(donation_, textButtonRect(donation_, x0, widgetY(6)), clip);
-        const Gdiplus::RectF si = textButtonRect(siliconUi_, 0, y0 + 7 * kRowPitch);
-        place(siliconUi_, Gdiplus::RectF(x0 + (kBodyW - si.Width) / 2, si.Y, si.Width, si.Height), clip);
     }
 
     // ---- 添加新待办 ----
@@ -438,7 +416,7 @@ void App::drawButton(Canvas &c, const Button &b) const
             // SiIconLabel：文字标签高 20，在按钮内居中后再上移 1px
             const Gdiplus::RectF tr(r.X + (r.Width - b.textWidth) / 2, r.Y + (r.Height - 20) / 2 - 1,
                                     b.textWidth + 1, 20);
-            Fonts::instance().draw(c, b.text, b.font, tr, b.dimText ? palette_.textE : palette_.textB, false,
+            Fonts::instance().draw(c, b.text, b.font, tr, palette_.textB, false,
                                    false, true);
         }
         break;
@@ -523,16 +501,14 @@ void App::render()
             c.setClip(Gdiplus::RectF(kPad, settingsY_, kCardW, settingsCard_.h()));
             drawCard(c, settingsY_, settingsCard_.h(), L"设置");
             const float y0 = settingsY_ + 64;
-            for (int i = 0; i < 7; ++i) {
+            for (int i = 0; i < kSettingRows; ++i) {
                 const float ry = y0 + i * kRowPitch;
                 fonts.draw(c, kRowTitles[i], FontId::SBold, Gdiplus::RectF(x0, ry, kBodyW, 19), palette_.textB);
                 fonts.draw(c, kRowDescriptions[i], FontId::SNormal, Gdiplus::RectF(x0, ry + 21, kBodyW, 19),
                            palette_.textD);
             }
-            for (Button *b : {&darkSwitch_, &lockSwitch_, &quitBtn_, &flaticon_, &license_, &github_, &bilibili_,
-                              &donation_, &siliconUi_}) {
-                drawButton(c, *b);
-            }
+            drawButton(c, darkSwitch_);
+            drawButton(c, lockSwitch_);
             c.setClip(whole);
         }
 
@@ -800,15 +776,6 @@ void App::click(Button &b)
         takeEditText();
         setChecked(addBtn_, false);
         break;
-    case Action::Quit: quit(); break;
-    case Action::Flaticon: openUrl(L"https://flaticon.com/"); break;
-    case Action::License: openUrl(L"https://github.com/ChinaIceF/My-TODOs/blob/main/LICENSE"); break;
-    case Action::Github: openUrl(L"https://github.com/ChinaIceF"); break;
-    case Action::Bilibili: openUrl(L"https://space.bilibili.com/390832893"); break;
-    case Action::Donation:
-        openUrl(L"https://github.com/ChinaIceF/My-TODOs?tab=readme-ov-file#%E8%B5%9E%E5%8A%A9");
-        break;
-    case Action::SiliconUI: openUrl(L"https://github.com/ChinaIceF/PyQt-SiliconUI"); break;
     default: break;
     }
 }
@@ -941,10 +908,7 @@ void App::applyTheme(bool animate)
     };
     const Group groups[] = {
         {{&unfold_, &addBtn_, &settingsBtn_}, palette_.toggleOffBg, palette_.toggleOnBg},
-        {{&completeAll_, &confirm_, &cancel_, &siliconUi_}, 0x00FFFFFF, 0x00FFFFFF},
-        {{&quitBtn_, &flaticon_, &license_, &github_, &bilibili_, &donation_},
-         palette_.simpleButtonBg,
-         palette_.simpleButtonBg},
+        {{&completeAll_, &confirm_, &cancel_}, 0x00FFFFFF, 0x00FFFFFF},
     };
     for (const Group &group : groups) {
         for (Button *b : group.buttons) {
@@ -977,11 +941,6 @@ void App::remeasure()
     if (todoCard_.open) {
         todoCard_.height.setNow(todoCardHeight());
     }
-}
-
-void App::openUrl(const wchar_t *url)
-{
-    ShellExecuteW(nullptr, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 void App::quit()

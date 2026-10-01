@@ -32,7 +32,6 @@ Palette makePalette(bool dark)
         p.switchActivate = 0xFF100912;
         p.buttonHover = 0x10FFFFFF;
         p.buttonFlash = 0x20FFFFFF;
-        p.simpleButtonBg = transparency(p.theme, 0.1);
     } else {
         // ---------- 亮色主题 ----------
         p.theme = 0xFF0F85D3;
@@ -54,7 +53,6 @@ Palette makePalette(bool dark)
         p.switchActivate = 0xFFF3F3F3;
         p.buttonHover = transparency(p.theme, 0.0625);
         p.buttonFlash = transparency(p.theme, 0.43);
-        p.simpleButtonBg = transparency(p.theme, 0.6);
     }
     p.toggleOffBg = transparency(p.theme, 0.0);
     p.toggleOnBg = transparency(p.theme, 0.1);
