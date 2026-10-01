@@ -1,5 +1,7 @@
 #include "icons.h"
 
+#include "gfx.h"
+
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -394,6 +396,7 @@ Gdiplus::GraphicsPath *pathFor(Icon icon)
         case Icon::Calendar: cache[i] = build(kCalendar); break;
         case Icon::Clock: cache[i] = build(kClock); break;
         case Icon::Undo: cache[i] = build(kUndo); break;
+        case Icon::Delete: cache[i] = build(kCross); break;
         default: break;
         }
     }
@@ -401,6 +404,49 @@ Gdiplus::GraphicsPath *pathFor(Icon icon)
 }
 
 } // namespace
+
+/// Segoe Fluent Icons 的码位
+wchar_t fluentGlyph(Icon icon)
+{
+    switch (icon) {
+    case Icon::AppsAdd: return 0xE710;    // Add
+    case Icon::Check: return 0xE73E;      // CheckMark
+    case Icon::Cross: return 0xE711;      // Cancel
+    case Icon::ListCheck: return 0xE9D5;  // CheckList
+    case Icon::MenuBurger: return 0xE713; // Setting
+    case Icon::Calendar: return 0xE787;   // Calendar
+    case Icon::Clock: return 0xE81C;      // History
+    case Icon::Undo: return 0xE7A7;       // Undo
+    case Icon::Delete: return 0xE74D;     // Delete
+    case Icon::Edit: return 0xE70F;       // Edit
+    case Icon::Hide: return 0xED1A;       // Hide
+    case Icon::Show: return 0xE890;       // View
+    case Icon::Power: return 0xE7E8;      // PowerButton
+    default: return 0;
+    }
+}
+
+bool iconAvailable(Icon icon)
+{
+    if (icon == Icon::None) {
+        return false;
+    }
+    return Fonts::instance().hasIconFont() ? fluentGlyph(icon) != 0 : pathFor(icon) != nullptr;
+}
+
+void drawIcon(Canvas &c, Icon icon, const Gdiplus::RectF &dest, Argb color)
+{
+    Fonts &fonts = Fonts::instance();
+    if (fonts.hasIconFont()) {
+        const wchar_t glyph = fluentGlyph(icon);
+        if (glyph != 0) {
+            const FontId id = dest.Width <= 12 ? FontId::IconSmall : FontId::Icon;
+            fonts.draw(c, std::wstring(1, glyph), id, dest, color, false, true, true);
+        }
+        return;
+    }
+    fillIcon(c.g, icon, dest, color);
+}
 
 void fillIcon(Gdiplus::Graphics &g, Icon icon, const Gdiplus::RectF &dest, Argb color)
 {

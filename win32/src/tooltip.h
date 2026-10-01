@@ -3,7 +3,7 @@
 //
 //  跟随光标的工具提示窗口，对应 Qt 版 siui::ToolTipWindow：
 //
-//    * 淡入淡出（透明度指数动画）、尺寸随文字缓动变化、文字变化时白色闪光；
+//    * Win 11 样式：4px 圆角、细描边、12px 文字；淡入淡出；
 //    * 位置跟随光标（光标右上方），带缓动；
 //    * 置顶、不接受鼠标输入、不抢焦点。
 //
@@ -49,7 +49,6 @@ private:
     ExpAnim opacity_{1, step::WIDGET_FACTOR, step::OPACITY_BIAS};
     ExpAnim pos_{2, step::WIDGET_FACTOR, step::WIDGET_BIAS};  ///< 物理像素
     ExpAnim size_{2, step::WIDGET_FACTOR, step::WIDGET_BIAS}; ///< 逻辑像素，含四周 8px 边距
-    ExpAnim flash_ = colorAnim();
 
     std::wstring text_;
     float labelW_ = 16;

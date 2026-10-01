@@ -25,13 +25,16 @@ add_executable(MyTODOs WIN32
     src/icons.cpp
     src/storage.cpp
     src/theme.cpp
+    src/system.cpp
+    src/backdrop.cpp
+    src/menu.cpp
 )
 
 target_compile_definitions(MyTODOs PRIVATE UNICODE _UNICODE)
 if(MSVC)
     target_compile_options(MyTODOs PRIVATE /utf-8 /W4)
 endif()
-target_link_libraries(MyTODOs PRIVATE user32 gdi32 gdiplus dwrite shell32 shcore)
+target_link_libraries(MyTODOs PRIVATE user32 gdi32 gdiplus dwrite shell32 shcore dwmapi advapi32)
 
 # 只在目标文件不存在时复制：输出目录里的 ini 是用户的真实数据
 add_custom_command(TARGET MyTODOs POST_BUILD

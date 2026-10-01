@@ -1,5 +1,7 @@
 #include "gfx.h"
 
+#include "system.h"
+
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -149,6 +151,20 @@ void roundRectPath(Gdiplus::GraphicsPath &path, const Gdiplus::RectF &r, float r
     path.CloseFigure();
 }
 
+void clearRoundRect(Gdiplus::Graphics &g, const Gdiplus::RectF &r, float radius)
+{
+    Gdiplus::GraphicsPath path;
+    roundRectPath(path, r, radius);
+    const Gdiplus::CompositingMode mode = g.GetCompositingMode();
+    const Gdiplus::SmoothingMode smooth = g.GetSmoothingMode();
+    g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeNone); // 抗锯齿边缘稍后由卡片描边覆盖
+    Gdiplus::SolidBrush brush(Gdiplus::Color(0, 0, 0, 0));
+    g.FillPath(&brush, &path);
+    g.SetSmoothingMode(smooth);
+    g.SetCompositingMode(mode);
+}
+
 void fillRoundRect(Gdiplus::Graphics &g, const Gdiplus::RectF &r, float radius, Argb color)
 {
     if (r.Width <= 0 || r.Height <= 0 || (color >> 24) == 0) {
@@ -193,12 +209,25 @@ struct FontSpec
 {
     float size; ///< 逻辑像素
     DWRITE_FONT_WEIGHT weight;
+    bool icon;
 };
-const FontSpec kSpecs[3] = {
-    {14, DWRITE_FONT_WEIGHT_NORMAL},
-    {14, DWRITE_FONT_WEIGHT_BOLD},
-    {20, DWRITE_FONT_WEIGHT_BOLD},
+const FontSpec kSpecs[kFontCount] = {
+    {14, DWRITE_FONT_WEIGHT_NORMAL, false},
+    {14, DWRITE_FONT_WEIGHT_SEMI_BOLD, false},
+    {20, DWRITE_FONT_WEIGHT_SEMI_BOLD, false},
+    {12, DWRITE_FONT_WEIGHT_NORMAL, false},
+    {16, DWRITE_FONT_WEIGHT_NORMAL, true},
+    {12, DWRITE_FONT_WEIGHT_NORMAL, true},
 };
+
+const wchar_t *kIconFamily = L"Segoe Fluent Icons";
+
+bool hasFamily(IDWriteFontCollection *collection, const wchar_t *name)
+{
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    return collection != nullptr && SUCCEEDED(collection->FindFamilyName(name, &index, &exists)) && exists;
+}
 
 template <typename T>
 void safeRelease(T *&p)
@@ -302,42 +331,52 @@ bool Fonts::init()
                                           &params_);
     safeRelease(defaults);
 
-    for (int i = 0; i < 3; ++i) {
-        factory_->CreateTextFormat(L"Microsoft YaHei", nullptr, kSpecs[i].weight, DWRITE_FONT_STYLE_NORMAL,
-                                   DWRITE_FONT_STRETCH_NORMAL, kSpecs[i].size, L"zh-cn", &formats_[i]);
+    // Win 11 的界面字体：西文 Segoe UI Variable，中文由系统字体回退到微软雅黑 UI。
+    // 行高按中文字体的度量计算，保证中西文混排时行距一致
+    IDWriteFontCollection *system = nullptr;
+    factory_->GetSystemFontCollection(&system);
+    const wchar_t *textFamily = hasFamily(system, L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI";
+    const wchar_t *metricFamily = hasFamily(system, L"Microsoft YaHei UI") ? L"Microsoft YaHei UI" : L"Microsoft YaHei";
+    hasIconFont_ = hasFamily(system, kIconFamily) && !envFlag(L"MYTODOS_NO_FLUENT");
+
+    for (int i = 0; i < kFontCount; ++i) {
+        const FontSpec &spec = kSpecs[i];
+        if (spec.icon && !hasIconFont_) {
+            continue; // 没有图标字体时不会用到，图标改用 SVG 绘制
+        }
+        const wchar_t *family = spec.icon ? kIconFamily : textFamily;
+        factory_->CreateTextFormat(family, nullptr, spec.weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                   spec.size, L"zh-cn", &formats_[i]);
         if (formats_[i] == nullptr) {
+            safeRelease(system);
             return false;
         }
 
         // 行高按 Qt 的规则：在逻辑字号下，ascent、descent 各自取整后相加
-        IDWriteFontCollection *collection = nullptr;
-        formats_[i]->GetFontCollection(&collection);
+        const wchar_t *metrics = spec.icon ? kIconFamily : metricFamily;
         UINT32 index = 0;
         BOOL exists = FALSE;
-        if (collection != nullptr && SUCCEEDED(collection->FindFamilyName(L"Microsoft YaHei", &index, &exists))
-            && exists) {
-            IDWriteFontFamily *family = nullptr;
+        if (system != nullptr && SUCCEEDED(system->FindFamilyName(metrics, &index, &exists)) && exists) {
+            IDWriteFontFamily *fam = nullptr;
             IDWriteFont *font = nullptr;
-            collection->GetFontFamily(index, &family);
-            if (family != nullptr) {
-                family->GetFirstMatchingFont(kSpecs[i].weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                             &font);
+            system->GetFontFamily(index, &fam);
+            if (fam != nullptr) {
+                fam->GetFirstMatchingFont(spec.weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font);
             }
             if (font != nullptr) {
                 DWRITE_FONT_METRICS m{};
                 font->GetMetrics(&m);
-                const float size = kSpecs[i].size;
-                baselines_[i] = std::round(size * m.ascent / m.designUnitsPerEm);
-                lineHeights_[i] = baselines_[i] + std::round(size * m.descent / m.designUnitsPerEm);
+                baselines_[i] = std::round(spec.size * m.ascent / m.designUnitsPerEm);
+                lineHeights_[i] = baselines_[i] + std::round(spec.size * m.descent / m.designUnitsPerEm);
             }
             safeRelease(font);
-            safeRelease(family);
+            safeRelease(fam);
         }
-        safeRelease(collection);
 
         formats_[i]->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lineHeights_[i], baselines_[i]);
         formats_[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     }
+    safeRelease(system);
     return true;
 }
 
@@ -367,7 +406,7 @@ float Fonts::lineHeight(FontId id) const
 IDWriteTextLayout *Fonts::layout(const std::wstring &text, FontId id, float maxWidth, bool wrap, bool centerH) const
 {
     IDWriteTextLayout *result = nullptr;
-    if (factory_ == nullptr) {
+    if (factory_ == nullptr || formats_[static_cast<int>(id)] == nullptr) {
         return nullptr;
     }
     factory_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), formats_[static_cast<int>(id)],

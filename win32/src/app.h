@@ -22,6 +22,7 @@
 #pragma once
 
 #include "anim.h"
+#include "backdrop.h"
 #include "gfx.h"
 #include "icons.h"
 #include "storage.h"
@@ -113,6 +114,7 @@ struct Card
 {
     ExpAnim height{1, step::WIDGET_FACTOR, step::WIDGET_BIAS};
     bool open = false;
+    Backdrop backdrop; ///< 磨砂底板（仅在启用磨砂时创建）
 
     float h() const { return static_cast<float>(height.cur[0]); }
     float placeholder() const { return open ? 12.0f : 0.0f; }
@@ -134,6 +136,13 @@ private:
     void layout();
     void render();
     void drawCard(Canvas &c, float y, float h, const wchar_t *title) const;
+    void chooseDirection();      ///< 头部下方放不下时改为向上展开
+    POINT windowOrigin() const;  ///< 窗口左上角（物理像素）
+    Gdiplus::RectF headerRect() const;
+    void updateBackdrops();      ///< 让磨砂底板跟随各面板的位置与尺寸
+    void restackBackdrops();     ///< 主窗口层级变化后，把底板放回它的正下方
+    void ensureBackdrops();      ///< 按当前是否启用磨砂创建或销毁底板
+    void refreshSystemStyle();   ///< 系统强调色 / 透明效果设置变化
     void drawButton(Canvas &c, const Button &b) const;
     std::vector<Button *> buttons();
     float windowHeight() const;
@@ -187,6 +196,8 @@ private:
     POINT logicalToPhysical(int lx, int ly) const;
     POINT physicalToLogical(POINT p) const;
     POINT ensureOnScreen(POINT p) const;
+    /// 让头部面板完整落在 probe 所在屏幕的工作区内（不压住任务栏）
+    POINT clampHeader(POINT p, POINT probe) const;
 
     // ---- 输入框 ----
     void createEdit();
@@ -215,12 +226,14 @@ private:
     int keepDays_ = 365;
     bool dark_ = false;
     bool locked_ = false;
+    bool acrylic_ = false;
     Palette palette_{};
 
     Surface surface_;
     Tooltip tooltip_;
 
     // 面板
+    Backdrop headerBackdrop_;
     Card settingsCard_;
     Card addCard_;
     Card todoCard_;
@@ -235,6 +248,8 @@ private:
 
     // 布局结果（逻辑坐标）
     float settingsY_ = 0, addY_ = 0, todoY_ = 0, doneY_ = 0;
+    float headerTop_ = 48; ///< 头部面板在窗口内的 y；向上展开时面板都在它上方
+    bool up_ = false;      ///< 是否向上展开
     ExpAnim doneScroll_{1, step::WIDGET_FACTOR, step::WIDGET_BIAS}; ///< 已完成列表的滚动偏移
     Gdiplus::RectF editRect_;
 
@@ -260,6 +275,7 @@ private:
     HBRUSH editBrush_ = nullptr;
     RECT editPlaced_{};
     bool editShown_ = false;
+    bool editFocused_ = false;
     bool focusEditPending_ = false; ///< 输入框显示出来后把焦点交给它
     TodoItem *editing_ = nullptr;   ///< 正在修改的待办；为空时面板用于添加新待办
 

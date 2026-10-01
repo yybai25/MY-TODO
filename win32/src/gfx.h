@@ -84,6 +84,9 @@ void roundRectPath(Gdiplus::GraphicsPath &path, const Gdiplus::RectF &r, float r
 
 void fillRoundRect(Gdiplus::Graphics &g, const Gdiplus::RectF &r, float radius, Argb color);
 
+/// 把圆角矩形区域清成全透明（卡片底色半透明时，先挖掉卡片下方的阴影）
+void clearRoundRect(Gdiplus::Graphics &g, const Gdiplus::RectF &r, float radius);
+
 /// 在矩形内侧描 1px 边框。withBottom 为 false 时不画底边
 /// （对应 Qt 版卡片 "border-bottom: 0px" 的样式）
 void strokeRoundRect(Gdiplus::Graphics &g, const Gdiplus::RectF &r, float radius, Argb color, bool withBottom = true);
@@ -91,7 +94,10 @@ void strokeRoundRect(Gdiplus::Graphics &g, const Gdiplus::RectF &r, float radius
 // ---------------------------------------------------------------------------
 //  字体与文字
 // ---------------------------------------------------------------------------
-enum class FontId { SNormal, SBold, MBold };
+/// SNormal / SBold：正文 14（Regular / Semibold）；MBold：卡片标题 20 Semibold；
+/// Caption：提示文字 12；Icon / IconSmall：Segoe Fluent Icons 16 / 12
+enum class FontId { SNormal, SBold, MBold, Caption, Icon, IconSmall };
+constexpr int kFontCount = 6;
 
 class Fonts
 {
@@ -104,6 +110,9 @@ public:
     /// 设置缩放系数（DPI 变化时调用）。排版以逻辑像素进行，光栅化按物理像素
     void setScale(float scale);
     float scale() const { return scale_; }
+
+    /// 系统里有 Segoe Fluent Icons（Windows 11）且未被 MYTODOS_NO_FLUENT 关闭
+    bool hasIconFont() const { return hasIconFont_; }
 
     /// 与 Qt QFontMetrics::height() 一致的单行高度（逻辑像素；ascent、descent 分别取整后相加）
     float lineHeight(FontId id) const;
@@ -126,12 +135,13 @@ private:
     bool ensureTarget(int w, int h);
 
     float scale_ = 1.0f;
-    float lineHeights_[3] = {19, 19, 26};
-    float baselines_[3] = {15, 15, 21};
+    float lineHeights_[kFontCount] = {19, 19, 26, 16, 16, 12};
+    float baselines_[kFontCount] = {15, 15, 21, 13, 16, 12};
+    bool hasIconFont_ = false;
 
     IDWriteFactory *factory_ = nullptr;
     IDWriteGdiInterop *interop_ = nullptr;
-    IDWriteTextFormat *formats_[3] = {nullptr, nullptr, nullptr};
+    IDWriteTextFormat *formats_[kFontCount] = {};
     IDWriteRenderingParams *params_ = nullptr;
 
     // 光栅化用的位图渲染目标（GDI DIB），按需增长

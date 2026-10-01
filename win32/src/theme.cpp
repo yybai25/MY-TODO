@@ -8,54 +8,51 @@ Argb transparency(Argb c, double factor)
     return (a << 24) | (c & 0x00FFFFFF);
 }
 
-Palette makePalette(bool dark)
+Palette makePalette(bool dark, bool acrylic, Argb accent)
 {
     Palette p{};
+    p.dark = dark;
+    p.acrylic = acrylic;
+    p.accent = accent;
     if (dark) {
-        // ---------- 深色主题 ----------
-        p.theme = 0xFFE1D9E8;
-        p.panelTheme = 0xFF0F85D3;
-        p.background = 0xFF252229;
-        p.backgroundDark = 0xFF1C191F; // INTERFACE_BG_A
-        p.border = 0xFF3B373F;
-        p.tooltipBg = 0xEF413A47;
-        p.svg = p.theme;
-        p.icon = 0xFFE1D9E8;
-        p.transitionA = 0xFF52389A;
-        p.transitionB = 0xFF9C4E8B;
-        p.textA = 0xFFFFFFFF;
-        p.textB = 0xFFE1D9E8;
-        p.textC = transparency(p.theme, 0.75);
-        p.textD = transparency(p.theme, 0.6);
-        p.textE = transparency(p.theme, 0.5);
-        p.switchDeactivate = 0xFFD2D2D2;
-        p.switchActivate = 0xFF100912;
-        p.buttonHover = 0x10FFFFFF;
-        p.buttonFlash = 0x20FFFFFF;
+        p.onAccent = 0xFF000000;
+        p.card = acrylic ? 0x0DFFFFFF : 0xFF2C2C2C;
+        p.cardStroke = 0x1FFFFFFF;
+        p.text1 = 0xFFFFFFFF;
+        p.text2 = 0xC5FFFFFF;
+        p.text3 = 0x87FFFFFF;
+        p.text4 = 0x5DFFFFFF;
+        p.subtleHover = 0x0FFFFFFF;
+        p.subtlePressed = 0x0AFFFFFF;
+        p.subtleSelected = 0x15FFFFFF;
+        p.controlFill = 0x19000000;
+        p.controlStroke = 0x8BFFFFFF;
+        p.input = 0xFF1F1F1F;
+        p.inputStroke = 0x12FFFFFF;
+        p.inputBottom = 0x8BFFFFFF;
+        p.tooltip = 0xFF2C2C2C;
+        p.tooltipStroke = 0x33000000;
+        p.divider = 0x15FFFFFF;
     } else {
-        // ---------- 亮色主题 ----------
-        p.theme = 0xFF0F85D3;
-        p.panelTheme = 0xFF0F85D3;
-        p.background = 0xFFF3F3F3;
-        p.backgroundDark = 0xFFE8E8E8;
-        p.border = 0xFFD0D0D0;
-        p.tooltipBg = 0xFFF3F3F3;
-        p.svg = p.theme;
-        p.icon = 0xFF0F85D3;
-        p.transitionA = 0xFF2ABED8;
-        p.transitionB = 0xFF2AD98E;
-        p.textA = 0xFF1F1F2F;
-        p.textB = transparency(p.textA, 0.85);
-        p.textC = transparency(p.textA, 0.75);
-        p.textD = transparency(p.textA, 0.6);
-        p.textE = transparency(p.textA, 0.5);
-        p.switchDeactivate = 0xFFBEC1C7;
-        p.switchActivate = 0xFFF3F3F3;
-        p.buttonHover = transparency(p.theme, 0.0625);
-        p.buttonFlash = transparency(p.theme, 0.43);
+        p.onAccent = 0xFFFFFFFF;
+        p.card = acrylic ? 0x80FFFFFF : 0xFFF9F9F9;
+        p.cardStroke = 0x1F000000;
+        p.text1 = 0xE4000000;
+        p.text2 = 0x9E000000;
+        p.text3 = 0x72000000;
+        p.text4 = 0x5C000000;
+        p.subtleHover = 0x09000000;
+        p.subtlePressed = 0x06000000;
+        p.subtleSelected = 0x0F000000;
+        p.controlFill = 0x06000000;
+        p.controlStroke = 0x72000000;
+        p.input = 0xFFFFFFFF;
+        p.inputStroke = 0x0F000000;
+        p.inputBottom = 0x72000000;
+        p.tooltip = 0xFFF9F9F9;
+        p.tooltipStroke = 0x0F000000;
+        p.divider = 0x14000000;
     }
-    p.toggleOffBg = transparency(p.theme, 0.0);
-    p.toggleOnBg = transparency(p.theme, 0.1);
     return p;
 }
 

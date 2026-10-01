@@ -7,8 +7,9 @@ namespace todo {
 namespace {
 
 const wchar_t *kClassName = L"MyTODOs.Tooltip";
-constexpr float kMargin = 8;  ///< 窗口四周留白（Qt 版 margin_）
-constexpr float kPadding = 8; ///< 文字内边距（Qt 版 "padding: 8px"）
+constexpr float kMargin = 8;   ///< 窗口四周留白
+constexpr float kPadX = 8;     ///< 文字左右内边距（Win 11 ToolTip）
+constexpr float kPadY = 5;     ///< 文字上下内边距
 
 } // namespace
 
@@ -25,7 +26,6 @@ bool Tooltip::create(HINSTANCE instance)
     // 初始状态与 Qt 版一致：完全隐藏、尺寸 (16, 52)
     size_.setNow(2 * kMargin, 36 + 2 * kMargin);
     opacity_.setNow(0);
-    flash_.setColorNow(0x00FFFFFF);
     return hwnd_ != nullptr;
 }
 
@@ -71,12 +71,10 @@ void Tooltip::show(const std::wstring &text)
     const bool changed = (text != text_);
     text_ = text;
     const Fonts &fonts = Fonts::instance();
-    labelW_ = fonts.textWidth(text_, FontId::SNormal) + 2 * kPadding;
-    labelH_ = fonts.lineHeight(FontId::SNormal) + 2 * kPadding;
-    size_.setTarget(labelW_ + 2 * kMargin, labelH_ + 2 * kMargin);
+    labelW_ = std::ceil(fonts.textWidth(text_, FontId::Caption)) + 2 * kPadX;
+    labelH_ = fonts.lineHeight(FontId::Caption) + 2 * kPadY;
     if (changed) {
-        flash_.setColorNow(0x7FFFFFFF);
-        flash_.setColorTarget(0x00FFFFFF);
+        size_.setNow(labelW_ + 2 * kMargin, labelH_ + 2 * kMargin); // Win 11 的提示框不做尺寸动画
     }
 }
 
@@ -95,7 +93,6 @@ bool Tooltip::tick()
     opacity_.step();
     pos_.step();
     size_.step();
-    flash_.step();
 
     if (!opacity_.active() && opacity_.cur[0] == 0.0) {
         // 完全隐藏：恢复初始尺寸、清空文字、隐藏窗口并归还像素缓冲
@@ -108,7 +105,7 @@ bool Tooltip::tick()
     }
     render();
     // 光标静止且各动画都已收敛时不再需要后续帧；光标一动，主窗口会重新请求帧
-    return opacity_.active() || pos_.active() || size_.active() || flash_.active();
+    return opacity_.active() || pos_.active() || size_.active();
 }
 
 void Tooltip::render()
@@ -133,17 +130,14 @@ void Tooltip::render()
         Canvas c{surface_, g, s, Gdiplus::RectF(0, 0, w, h)};
 
         const Gdiplus::RectF box(kMargin, kMargin, w - 2 * kMargin, h - 2 * kMargin);
-        fillRoundRect(g, box, 6, palette_->tooltipBg);
-
-        // 文字标签贴着容器底部，容器之外的部分被裁掉（与 Qt 版一致）
+        paintShadows(surface_, {ShadowRect{box.X * s, box.Y * s, box.Width * s, box.Height * s}}, 3 * s, 0.18f);
+        fillRoundRect(g, box, 4, palette_->tooltip);
+        strokeRoundRect(g, box, 4, palette_->tooltipStroke);
         c.setClip(box);
-        const float labelY = box.Y + box.Height - labelH_;
-        Fonts::instance().draw(c, text_, FontId::SNormal,
-                               Gdiplus::RectF(box.X + kPadding, labelY + kPadding, labelW_, labelH_ - 2 * kPadding),
-                               palette_->textA);
+        Fonts::instance().draw(c, text_, FontId::Caption,
+                               Gdiplus::RectF(box.X + kPadX, box.Y + kPadY, labelW_, labelH_ - 2 * kPadY),
+                               palette_->text1);
         g.ResetClip();
-
-        fillRoundRect(g, box, 6, flash_.color());
         g.Flush(Gdiplus::FlushIntentionSync);
     }
 

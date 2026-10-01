@@ -1,5 +1,8 @@
 #include "app.h"
 
+#include "menu.h"
+#include "system.h"
+
 #include <shellapi.h>
 #include <shellscalingapi.h>
 
@@ -22,27 +25,26 @@ constexpr float kCardW = 404;    ///< 面板宽度 500 - 2 * 48
 constexpr float kInset = 32;     ///< 面板内容左右内边距（ThemedOptionCardPlane::setSpacing(32)）
 constexpr float kBodyW = 340;    ///< 面板内容宽度 404 - 2 * 32
 constexpr float kHeaderH = 60;   ///< 头部面板（背景 48 + 间隔 12）
-constexpr float kRowH = 98;      ///< 设置项：标题 19 + 2 + 说明 19 + 2 + 4 + 2 + 控件 32 + 2 + 16
-constexpr float kRowPitch = 106; ///< 设置项之间再隔 8
+constexpr float kRowH = 60;      ///< 设置项：Win 11 设置卡片式的一行（标题 + 说明，右侧开关）
 constexpr float kAddCardH = 200;
-constexpr float kTodoTextW = 292; ///< 待办文字宽度：条目宽 340 - 48
-constexpr float kTodoTextX = 52;  ///< 复选框（20 + 8 + 空格宽）+ 间距 16
+constexpr float kTodoTextW = 308; ///< 待办文字宽度：条目宽 340 - 32
+constexpr float kTodoTextX = 32;  ///< 复选框 20 + 间距 12（Win 11 CheckBox）
 constexpr float kDoneTextW = 244; ///< 已完成文字宽度：给右侧"恢复""删除"两个按钮让位
 constexpr float kDoneMaxBody = 360; ///< 已完成列表的最大可见高度，超出部分滚轮滚动
 constexpr float kDoneEmptyH = 40;   ///< 已完成列表为空时提示文字所占高度
 constexpr float kWheelStep = 57;    ///< 滚轮每格滚动的距离（约一条单行记录）
 constexpr int kDefaultKeepDays = 365;
 
-// 阴影：由 Qt 版截图实测标定（blurRadius 48，颜色 #50000000）
+// 阴影：比 Qt 版更淡，接近 Win 11 浮出面板的投影
 constexpr float kShadowTau = 8.0f;
-constexpr float kShadowStrength = 0.43f;
+constexpr float kShadowStrength = 0.30f;
 
 constexpr int kSettingRows = 2;
 
 constexpr float settingsCardHeight()
 {
-    // 头部 64 + 2 个设置项 + 末尾占位 16 + 2 个间距 + 3
-    return 64 + kSettingRows * kRowH + 16 + kSettingRows * 8 + 3;
+    // 标题 64 + 2 个设置项 + 底部留白 12
+    return 64 + kSettingRows * kRowH + 12;
 }
 
 const wchar_t *const kRowTitles[kSettingRows] = {L"深色模式", L"锁定位置"};
@@ -144,7 +146,8 @@ bool App::init(HINSTANCE instance)
         settings_.setInt(L"COMPLETED_KEEP_DAYS", keepDays_);
         settings_.write();
     }
-    palette_ = makePalette(dark_);
+    acrylic_ = acrylicEnabled();
+    palette_ = makePalette(dark_, acrylic_, systemAccent(dark_));
 
     // ---- 按钮 ----
     setupButton(unfold_, Action::Unfold, ButtonKind::Toggle);
@@ -187,6 +190,7 @@ bool App::init(HINSTANCE instance)
     tooltip_.create(instance);
     tooltip_.setPalette(&palette_);
     createEdit();
+    ensureBackdrops();
 
     // ---- 初始状态：设置、添加面板收起，待办列表展开 ----
     settingsCard_.height.setNow(0);
@@ -279,7 +283,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)
         const float x = localX();
         const float y = localY();
         // 头部面板右键：弹出菜单，可直接退出程序
-        if (Gdiplus::RectF(kPad, kPad, kCardW, 48).Contains(x, y)) {
+        if (headerRect().Contains(x, y)) {
             showHeaderMenu();
             return 0;
         }
@@ -295,8 +299,9 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_MOUSEWHEEL: {
         // 滚轮消息带的是屏幕坐标
-        const float x = (static_cast<short>(LOWORD(lp)) - static_cast<float>(pos_.cur[0])) / scale_;
-        const float y = (static_cast<short>(HIWORD(lp)) - static_cast<float>(pos_.cur[1])) / scale_;
+        const POINT o = windowOrigin();
+        const float x = (static_cast<short>(LOWORD(lp)) - o.x) / scale_;
+        const float y = (static_cast<short>(HIWORD(lp)) - o.y) / scale_;
         if (doneCard_.h() > 0 && Gdiplus::RectF(kPad, doneY_, kCardW, doneCard_.h()).Contains(x, y)) {
             scrollDone(-GET_WHEEL_DELTA_WPARAM(wp) / static_cast<float>(WHEEL_DELTA) * kWheelStep);
         }
@@ -311,6 +316,16 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)
             dragging_ = false;
         }
         return 0;
+    case WM_WINDOWPOSCHANGED:
+        if ((reinterpret_cast<const WINDOWPOS *>(lp)->flags & SWP_NOZORDER) == 0) {
+            restackBackdrops();
+        }
+        break;
+    case WM_SETTINGCHANGE:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+    case WM_THEMECHANGED:
+        refreshSystemStyle();
+        break;
     case WM_DPICHANGED:
         scale_ = HIWORD(wp) / 96.0f;
         remeasure();
@@ -377,9 +392,9 @@ float App::todoCardHeight() const
 
 int App::doneItemHeight(const DoneItem &item) const
 {
-    // 正文若干行 + 间隔 2 + 一行完成时间，上下各留 4
-    const float lineH = Fonts::instance().lineHeight(FontId::SNormal);
-    return static_cast<int>((item.lines + 1) * lineH + 10);
+    // 正文若干行 + 间隔 3 + 一行完成时间（12px 说明文字），上下各留 4
+    const Fonts &fonts = Fonts::instance();
+    return static_cast<int>(item.lines * fonts.lineHeight(FontId::SNormal) + fonts.lineHeight(FontId::Caption) + 11);
 }
 
 float App::doneContentHeight() const
@@ -411,9 +426,45 @@ float App::doneMaxScroll() const
 
 float App::windowHeight() const
 {
-    // 与 Qt 版 TODOApplication::adjustSize 相同的公式，再加上"已完成"面板
-    return kHeaderH + 12 + settingsCard_.h() + 12 + addCard_.h() + 12 + todoCard_.h() + 12 + doneCard_.h()
-           + 2 * kPad;
+    float stack = 0;
+    for (const Card *card : {&settingsCard_, &addCard_, &todoCard_, &doneCard_}) {
+        stack += card->h() + card->placeholder();
+    }
+    // 向下展开：头部在上、面板依次往下；向上展开：面板都在头部上方
+    return up_ ? headerTop_ + 48 + kPad : headerTop_ + kHeaderH + stack + kPad;
+}
+
+Gdiplus::RectF App::headerRect() const
+{
+    return Gdiplus::RectF(kPad, headerTop_, kCardW, 48);
+}
+
+POINT App::windowOrigin() const
+{
+    // pos_ 始终是"向下展开时"的窗口位置（也是写入 options.ini 的位置），头部在屏幕上的位置
+    // 与展开方向无关；向上展开时窗口顶部再往上让出面板所需的高度
+    return POINT{static_cast<LONG>(pos_.cur[0]),
+                 static_cast<LONG>(pos_.cur[1] + std::lround((kPad - headerTop_) * scale_))};
+}
+
+void App::chooseDirection()
+{
+    // 按各面板的目标高度估算展开后需要的空间（动画过程中方向保持稳定）
+    float need = 12;
+    for (const Card *card : {&settingsCard_, &addCard_, &todoCard_, &doneCard_}) {
+        if (card->open) {
+            need += static_cast<float>(card->height.tgt[0]) + 12;
+        }
+    }
+    const float s = scale_;
+    const LONG headerTop = static_cast<LONG>(pos_.tgt[1] + kPad * s);
+    const LONG headerBottom = headerTop + static_cast<LONG>(48 * s);
+    const POINT probe{static_cast<LONG>(pos_.tgt[0] + (kPad + kCardW / 2) * s), headerTop};
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(probe, MONITOR_DEFAULTTONEAREST), &mi);
+    const float below = (mi.rcWork.bottom - headerBottom) / s;
+    const float above = (headerTop - mi.rcWork.top) / s;
+    up_ = need > below && above > below;
 }
 
 std::vector<Button *> App::buttons()
@@ -432,31 +483,47 @@ std::vector<Button *> App::buttons()
 
 void App::layout()
 {
-    // ---- 头部 ----
-    const Gdiplus::RectF headerClip(kPad, kPad, kCardW, kHeaderH);
-    place(unfold_, Gdiplus::RectF(kPad + 52, kPad + 8, std::max(32.0f, unfold_.textWidth + 24), 32), headerClip);
-    place(doneBtn_, Gdiplus::RectF(kPad + 260, kPad + 8, 32, 32), headerClip);
-    place(addBtn_, Gdiplus::RectF(kPad + 308, kPad + 8, 32, 32), headerClip);
-    place(settingsBtn_, Gdiplus::RectF(kPad + 356, kPad + 8, 32, 32), headerClip);
+    chooseDirection();
+    float stack = 12;
+    for (const Card *card : {&settingsCard_, &addCard_, &todoCard_, &doneCard_}) {
+        stack += card->h() + card->placeholder();
+    }
+    headerTop_ = up_ ? kPad + stack : kPad;
 
-    float y = kPad + kHeaderH;
-    settingsY_ = y;
-    y += settingsCard_.h() + settingsCard_.placeholder();
-    addY_ = y;
-    y += addCard_.h() + addCard_.placeholder();
-    todoY_ = y;
-    y += todoCard_.h() + todoCard_.placeholder();
-    doneY_ = y;
+    // ---- 头部 ----
+    const Gdiplus::RectF headerClip = headerRect();
+    const float hy = headerTop_ + 8;
+    place(unfold_, Gdiplus::RectF(kPad + 52, hy, std::max(32.0f, unfold_.textWidth + 24), 32), headerClip);
+    place(doneBtn_, Gdiplus::RectF(kPad + 260, hy, 32, 32), headerClip);
+    place(addBtn_, Gdiplus::RectF(kPad + 308, hy, 32, 32), headerClip);
+    place(settingsBtn_, Gdiplus::RectF(kPad + 356, hy, 32, 32), headerClip);
+
+    // ---- 面板：顺序始终是 设置、添加、全部待办、已完成（由近及远） ----
+    float *ys[] = {&settingsY_, &addY_, &todoY_, &doneY_};
+    const Card *cards[] = {&settingsCard_, &addCard_, &todoCard_, &doneCard_};
+    if (up_) {
+        float y = headerTop_ - 12;
+        for (int i = 0; i < 4; ++i) {
+            *ys[i] = y - cards[i]->h();
+            y = *ys[i] - cards[i]->placeholder();
+        }
+    } else {
+        float y = headerTop_ + kHeaderH;
+        for (int i = 0; i < 4; ++i) {
+            *ys[i] = y;
+            y += cards[i]->h() + cards[i]->placeholder();
+        }
+    }
 
     const float x0 = kPad + kInset;
 
     // ---- 设置 ----
     {
+        // 整行都可点击（Win 11 设置卡片），开关画在行的右侧
         const Gdiplus::RectF clip(kPad, settingsY_, kCardW, settingsCard_.h());
         const float y0 = settingsY_ + 64;
-        auto widgetY = [&](int row) { return y0 + row * kRowPitch + 48; };
-        place(darkSwitch_, Gdiplus::RectF(x0, widgetY(0), 40, 32), clip);
-        place(lockSwitch_, Gdiplus::RectF(x0, widgetY(1), 40, 32), clip);
+        place(darkSwitch_, Gdiplus::RectF(kPad + 8, y0, kCardW - 16, kRowH), clip);
+        place(lockSwitch_, Gdiplus::RectF(kPad + 8, y0 + kRowH, kCardW - 16, kRowH), clip);
     }
 
     // ---- 添加新待办 ----
@@ -502,17 +569,13 @@ void App::layout()
 void App::drawCard(Canvas &c, float y, float h, const wchar_t *title) const
 {
     Gdiplus::Graphics &g = c.g;
-    // 底层：主题色，露出底部 2px 色条（ThemedOptionCardPlane 的 outfit_label_lower_）
-    if (h > 8) {
-        fillRoundRect(g, Gdiplus::RectF(kPad, y + 8, kCardW, h - 8), 8, palette_.panelTheme);
+    const Gdiplus::RectF r(kPad, y, kCardW, h);
+    fillRoundRect(g, r, 8, palette_.card);
+    strokeRoundRect(g, r, 8, palette_.cardStroke);
+    if (title != nullptr) {
+        Fonts::instance().draw(c, title, FontId::MBold, Gdiplus::RectF(kPad + kInset, y + 16, kBodyW, 32),
+                               palette_.text1, false, false, true);
     }
-    // 上层：背景 + 无底边的边框
-    fillRoundRect(g, Gdiplus::RectF(kPad, y, kCardW, h - 2), 8, palette_.background);
-    strokeRoundRect(g, Gdiplus::RectF(kPad, y, kCardW, h - 2), 8, palette_.border, false);
-    // 标题左侧的指示条
-    fillRoundRect(g, Gdiplus::RectF(kPad, y + 24, 4, 18), 2, palette_.panelTheme);
-    Fonts::instance().draw(c, title, FontId::MBold, Gdiplus::RectF(kPad + kInset, y + 16, kBodyW, 32),
-                           palette_.textA, false, false, true);
 }
 
 void App::drawButton(Canvas &c, const Button &b) const
@@ -529,44 +592,54 @@ void App::drawButton(Canvas &c, const Button &b) const
         fillRoundRect(g, r, 4, b.hover.color());
         fillRoundRect(g, r, 4, b.flash.color());
         if (b.icon != Icon::None) {
-            fillIcon(g, b.icon, Gdiplus::RectF(r.X + (r.Width - 16) / 2, r.Y + (r.Height - 16) / 2, 16, 16),
-                     palette_.icon);
+            drawIcon(c, b.icon, Gdiplus::RectF(r.X + (r.Width - 16) / 2, r.Y + (r.Height - 16) / 2, 16, 16),
+                     palette_.text1);
+            // 选中的切换按钮：底部一小段强调色指示条（Win 11 导航选中样式）
+            if (b.kind == ButtonKind::Toggle && b.checked) {
+                fillRoundRect(g, Gdiplus::RectF(r.X + (r.Width - 12) / 2, r.Y + r.Height - 4, 12, 3), 1.5f,
+                              palette_.accent);
+            }
         }
         if (!b.text.empty()) {
-            // SiIconLabel：文字标签高 20，在按钮内居中后再上移 1px
-            const Gdiplus::RectF tr(r.X + (r.Width - b.textWidth) / 2, r.Y + (r.Height - 20) / 2 - 1,
-                                    b.textWidth + 1, 20);
-            Fonts::instance().draw(c, b.text, b.font, tr, palette_.textB, false,
-                                   false, true);
+            const float lineH = Fonts::instance().lineHeight(b.font);
+            const Gdiplus::RectF tr(r.X + (r.Width - b.textWidth) / 2, r.Y + (r.Height - lineH) / 2, b.textWidth + 1,
+                                    lineH);
+            Fonts::instance().draw(c, b.text, b.font, tr, palette_.text1);
         }
         break;
     }
     case ButtonKind::CheckBox:
         if (b.checked) {
-            fillRoundRect(g, r, 4, palette_.theme);
-            fillIcon(g, Icon::Check, Gdiplus::RectF(r.X + 4, r.Y + 4, 12, 12), 0xFF000000);
+            fillRoundRect(g, r, 4, palette_.accent);
+            drawIcon(c, Icon::Check, Gdiplus::RectF(r.X + 4, r.Y + 4, 12, 12), palette_.onAccent);
         } else {
-            strokeRoundRect(g, r, 4, palette_.textD);
+            fillRoundRect(g, r, 4, palette_.controlFill);
+            strokeRoundRect(g, r, 4, palette_.controlStroke);
         }
         fillRoundRect(g, r, 4, b.hover.color());
         fillRoundRect(g, r, 4, b.flash.color());
         break;
     case ButtonKind::Switch: {
-        const Gdiplus::RectF frame(r.X, r.Y, 40, 20);
-        const float lx = static_cast<float>(b.lever.cur[0]);
-        const Gdiplus::RectF lever(r.X + lx, r.Y + 3, 14, 14);
-        if ((lx - 3) / 20 >= 0.5f) {
-            Gdiplus::GraphicsPath path;
-            roundRectPath(path, frame, 10);
-            Gdiplus::LinearGradientBrush brush(Gdiplus::PointF(frame.X, frame.Y),
-                                               Gdiplus::PointF(frame.X + frame.Width, frame.Y + frame.Height),
-                                               toColor(palette_.transitionA), toColor(palette_.transitionB));
-            g.FillPath(&brush, &path);
-            fillRoundRect(g, lever, 7, palette_.switchActivate);
+        // 整行：悬停底色；右侧 40x20 的开关，左边是"开 / 关"
+        fillRoundRect(g, r, 4, b.hover.color());
+        const Gdiplus::RectF frame(r.X + r.Width - 24 - 40, r.Y + (r.Height - 20) / 2, 40, 20);
+        const float t = (static_cast<float>(b.lever.cur[0]) - 3) / 20;
+        const bool on = t >= 0.5f;
+        const float knob = (hover_ == &b) ? 14.0f : 12.0f; // 悬停时拉杆略微变大
+        const Gdiplus::RectF lever(frame.X + 10 + t * 20 - knob / 2, frame.Y + 10 - knob / 2, knob, knob);
+        if (on) {
+            fillRoundRect(g, frame, 10, palette_.accent);
+            fillRoundRect(g, lever, knob / 2, palette_.onAccent);
         } else {
-            strokeRoundRect(g, frame, 10, palette_.switchDeactivate);
-            fillRoundRect(g, lever, 7, palette_.switchDeactivate);
+            fillRoundRect(g, frame, 10, palette_.controlFill);
+            strokeRoundRect(g, frame, 10, palette_.controlStroke);
+            fillRoundRect(g, lever, knob / 2, palette_.text2);
         }
+        Fonts &fonts = Fonts::instance();
+        const wchar_t *state = b.checked ? L"开" : L"关";
+        const float sw = fonts.textWidth(state, FontId::SNormal);
+        fonts.draw(c, state, FontId::SNormal, Gdiplus::RectF(frame.X - 12 - sw, r.Y, sw + 1, r.Height), palette_.text1,
+                   false, false, true);
         break;
     }
     }
@@ -590,7 +663,7 @@ void App::render()
             shadows.push_back(ShadowRect{kPad * s, y * s, kCardW * s, h * s});
         }
     };
-    addShadow(kPad, 48);
+    addShadow(headerTop_, 48);
     addShadow(settingsY_, settingsCard_.h());
     addShadow(addY_, addCard_.h());
     addShadow(todoY_, todoCard_.h());
@@ -609,10 +682,18 @@ void App::render()
         Fonts &fonts = Fonts::instance();
         const float x0 = kPad + kInset;
 
+        // 卡片底色半透明（磨砂）时，先挖掉卡片下方的阴影
+        clearRoundRect(g, headerRect(), 8);
+        for (const auto &card : {std::make_pair(settingsY_, settingsCard_.h()), std::make_pair(addY_, addCard_.h()),
+                                 std::make_pair(todoY_, todoCard_.h()), std::make_pair(doneY_, doneCard_.h())}) {
+            if (card.second > 0) {
+                clearRoundRect(g, Gdiplus::RectF(kPad, card.first, kCardW, card.second), 8);
+            }
+        }
+
         // ---- 头部 ----
-        fillRoundRect(g, Gdiplus::RectF(kPad, kPad, kCardW, 48), 8, palette_.background);
-        strokeRoundRect(g, Gdiplus::RectF(kPad, kPad, kCardW, 48), 8, palette_.border);
-        fillIcon(g, Icon::Calendar, Gdiplus::RectF(kPad + 24, kPad + 16, 16, 16), palette_.svg);
+        drawCard(c, headerTop_, 48, nullptr);
+        drawIcon(c, Icon::Calendar, Gdiplus::RectF(kPad + 24, headerTop_ + 16, 16, 16), palette_.accent);
         drawButton(c, unfold_);
         drawButton(c, doneBtn_);
         drawButton(c, addBtn_);
@@ -623,14 +704,17 @@ void App::render()
             c.setClip(Gdiplus::RectF(kPad, settingsY_, kCardW, settingsCard_.h()));
             drawCard(c, settingsY_, settingsCard_.h(), L"设置");
             const float y0 = settingsY_ + 64;
-            for (int i = 0; i < kSettingRows; ++i) {
-                const float ry = y0 + i * kRowPitch;
-                fonts.draw(c, kRowTitles[i], FontId::SBold, Gdiplus::RectF(x0, ry, kBodyW, 19), palette_.textB);
-                fonts.draw(c, kRowDescriptions[i], FontId::SNormal, Gdiplus::RectF(x0, ry + 21, kBodyW, 19),
-                           palette_.textD);
-            }
             drawButton(c, darkSwitch_);
             drawButton(c, lockSwitch_);
+            for (int i = 0; i < kSettingRows; ++i) {
+                const float ry = y0 + i * kRowH;
+                if (i > 0) {
+                    fillRoundRect(g, Gdiplus::RectF(x0, ry, kBodyW, 1), 0, palette_.divider);
+                }
+                fonts.draw(c, kRowTitles[i], FontId::SNormal, Gdiplus::RectF(x0, ry + 11, kBodyW, 19), palette_.text1);
+                fonts.draw(c, kRowDescriptions[i], FontId::Caption, Gdiplus::RectF(x0, ry + 32, kBodyW, 16),
+                           palette_.text2);
+            }
             c.setClip(whole);
         }
 
@@ -638,10 +722,16 @@ void App::render()
         if (addCard_.h() > 0) {
             c.setClip(Gdiplus::RectF(kPad, addY_, kCardW, addCard_.h()));
             drawCard(c, addY_, addCard_.h(), editing_ != nullptr ? L"修改待办" : L"添加新待办");
-            fonts.draw(c, editing_ != nullptr ? L"请修改待办内容" : L"请输入待办内容", FontId::SBold, Gdiplus::RectF(x0, addY_ + 64, kBodyW, 30),
-                       palette_.textB, false, false, true);
-            fillRoundRect(g, editRect_, 4, palette_.backgroundDark);
-            strokeRoundRect(g, editRect_, 4, palette_.border);
+            fonts.draw(c, editing_ != nullptr ? L"请修改待办内容" : L"请输入待办内容", FontId::SNormal,
+                       Gdiplus::RectF(x0, addY_ + 64, kBodyW, 30), palette_.text1, false, false, true);
+            // Win 11 TextBox：细描边，底边未聚焦时是深一些的 1px，聚焦时是 2px 强调色
+            fillRoundRect(g, editRect_, 4, palette_.input);
+            strokeRoundRect(g, editRect_, 4, palette_.inputStroke);
+            const float lineW = editFocused_ ? 2.0f : 1.0f;
+            fillRoundRect(g,
+                          Gdiplus::RectF(editRect_.X + 2, editRect_.Y + editRect_.Height - lineW, editRect_.Width - 4,
+                                         lineW),
+                          lineW / 2, editFocused_ ? palette_.accent : palette_.inputBottom);
             drawButton(c, confirm_);
             drawButton(c, cancel_);
             c.setClip(whole);
@@ -654,7 +744,7 @@ void App::render()
             drawCard(c, todoY_, todoCard_.h(), L"全部待办");
             if (todos_.empty()) {
                 fonts.draw(c, L"当前没有待办哦", FontId::SNormal, Gdiplus::RectF(kPad, todoY_, kCardW, 150),
-                           palette_.textE, false, true, true);
+                           palette_.text3, false, true, true);
             }
             float iy = todoY_ + 64;
             const float lineH = fonts.lineHeight(FontId::SNormal);
@@ -666,7 +756,7 @@ void App::render()
                 c.setClip(itemClip);
                 fonts.draw(c, item->text, FontId::SNormal,
                            Gdiplus::RectF(x0 + kTodoTextX, iy + 5.5f, kTodoTextW, item->lines * lineH + 1),
-                           palette_.textB, true);
+                           item->check.checked ? palette_.text3 : palette_.text1, true);
                 c.setClip(card);
                 drawButton(c, item->check);
                 iy += h + 8;
@@ -682,17 +772,16 @@ void App::render()
             drawCard(c, doneY_, doneCard_.h(), L"已完成");
             const std::wstring keep =
                 keepDays_ > 0 ? L"保留 " + std::to_wstring(keepDays_) + L" 天" : std::wstring(L"永久保留");
-            const float kw = fonts.textWidth(keep, FontId::SNormal);
-            fonts.draw(c, keep, FontId::SNormal,
-                       Gdiplus::RectF(kPad + kCardW - kInset - kw, doneY_ + 16, kw + 1, 32), palette_.textD, false,
-                       false, true);
+            const float kw = fonts.textWidth(keep, FontId::Caption);
+            fonts.draw(c, keep, FontId::Caption, Gdiplus::RectF(kPad + kCardW - kInset - kw, doneY_ + 16, kw + 1, 32),
+                       palette_.text2, false, false, true);
 
             const float bodyH = doneBodyHeight();
             Gdiplus::RectF body(kPad, doneY_ + 64, kCardW, bodyH);
             Gdiplus::RectF::Intersect(body, body, card);
             if (done_.empty()) {
                 fonts.draw(c, L"还没有已完成的待办", FontId::SNormal,
-                           Gdiplus::RectF(kPad, doneY_ + 64, kCardW, kDoneEmptyH), palette_.textE, false, true, true);
+                           Gdiplus::RectF(kPad, doneY_ + 64, kCardW, kDoneEmptyH), palette_.text3, false, true, true);
             }
             const float lineH = fonts.lineHeight(FontId::SNormal);
             float iy = doneY_ + 64 - static_cast<float>(doneScroll_.cur[0]);
@@ -701,10 +790,10 @@ void App::render()
                 if (iy + h > body.Y && iy < body.Y + body.Height) {
                     c.setClip(body);
                     fonts.draw(c, item->text, FontId::SNormal,
-                               Gdiplus::RectF(x0, iy + 4, kDoneTextW, item->lines * lineH + 1), palette_.textB, true);
-                    fonts.draw(c, item->when, FontId::SNormal,
-                               Gdiplus::RectF(x0, iy + 6 + item->lines * lineH, kDoneTextW, lineH + 1),
-                               palette_.textD);
+                               Gdiplus::RectF(x0, iy + 4, kDoneTextW, item->lines * lineH + 1), palette_.text1, true);
+                    fonts.draw(c, item->when, FontId::Caption,
+                               Gdiplus::RectF(x0, iy + 7 + item->lines * lineH, kDoneTextW, lineH + 1),
+                               palette_.text2);
                     drawButton(c, item->restore);
                     drawButton(c, item->remove);
                 }
@@ -716,20 +805,83 @@ void App::render()
                 c.setClip(body);
                 const float thumbH = std::max(24.0f, bodyH * bodyH / content);
                 const float t = static_cast<float>(doneScroll_.cur[0]) / (content - bodyH);
-                fillRoundRect(g, Gdiplus::RectF(kPad + kCardW - 12, doneY_ + 64 + t * (bodyH - thumbH), 4, thumbH),
-                              2, transparency(palette_.textD, 0.5));
+                fillRoundRect(g, Gdiplus::RectF(kPad + kCardW - 10, doneY_ + 64 + t * (bodyH - thumbH), 3, thumbH),
+                              1.5f, palette_.text3);
             }
             c.setClip(whole);
         }
         g.Flush(Gdiplus::FlushIntentionSync);
     }
 
-    POINT dst{static_cast<LONG>(pos_.cur[0]), static_cast<LONG>(pos_.cur[1])};
+    POINT dst = windowOrigin();
     SIZE size{surface_.width(), surface_.height()};
     POINT src{0, 0};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     UpdateLayeredWindow(hwnd_, nullptr, &dst, &size, surface_.dc(), &src, 0, &blend, ULW_ALPHA);
+    updateBackdrops();
     updateEditPopup();
+}
+
+// ===========================================================================
+//  磨砂底板
+// ===========================================================================
+void App::ensureBackdrops()
+{
+    Backdrop *all[] = {&headerBackdrop_, &settingsCard_.backdrop, &addCard_.backdrop, &todoCard_.backdrop,
+                       &doneCard_.backdrop};
+    for (Backdrop *b : all) {
+        if (acrylic_ && b->hwnd() == nullptr) {
+            b->create(instance_, false);
+        } else if (!acrylic_) {
+            b->destroy();
+        }
+        b->setDark(dark_);
+    }
+}
+
+void App::updateBackdrops()
+{
+    if (!acrylic_) {
+        return;
+    }
+    const POINT o = windowOrigin();
+    const float s = scale_;
+    auto rectFor = [&](float y, float h) {
+        if (!visible_ || quitting_ || h <= 0.5f) {
+            return RECT{};
+        }
+        return RECT{o.x + std::lround(kPad * s), o.y + std::lround(y * s), o.x + std::lround((kPad + kCardW) * s),
+                    o.y + std::lround((y + h) * s)};
+    };
+    headerBackdrop_.place(rectFor(headerTop_, 48), hwnd_);
+    settingsCard_.backdrop.place(rectFor(settingsY_, settingsCard_.h()), hwnd_);
+    addCard_.backdrop.place(rectFor(addY_, addCard_.h()), hwnd_);
+    todoCard_.backdrop.place(rectFor(todoY_, todoCard_.h()), hwnd_);
+    doneCard_.backdrop.place(rectFor(doneY_, doneCard_.h()), hwnd_);
+}
+
+void App::restackBackdrops()
+{
+    if (!acrylic_) {
+        return;
+    }
+    for (Backdrop *b : {&headerBackdrop_, &settingsCard_.backdrop, &addCard_.backdrop, &todoCard_.backdrop,
+                        &doneCard_.backdrop}) {
+        if (b->hwnd() != nullptr && IsWindowVisible(b->hwnd())) {
+            SetWindowPos(b->hwnd(), hwnd_, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+    }
+}
+
+void App::refreshSystemStyle()
+{
+    const bool acrylic = acrylicEnabled();
+    if (acrylic != acrylic_) {
+        acrylic_ = acrylic;
+        ensureBackdrops();
+    }
+    applyTheme(false);
+    render();
 }
 
 // ===========================================================================
@@ -793,7 +945,8 @@ POINT App::cursorLocal() const
 {
     POINT c{};
     GetCursorPos(&c);
-    return POINT{static_cast<LONG>((c.x - pos_.cur[0]) / scale_), static_cast<LONG>((c.y - pos_.cur[1]) / scale_)};
+    const POINT o = windowOrigin();
+    return POINT{static_cast<LONG>((c.x - o.x) / scale_), static_cast<LONG>((c.y - o.y) / scale_)};
 }
 
 Button *App::hitButton(float x, float y)
@@ -812,14 +965,14 @@ void App::setHover(Button *b)
         return;
     }
     if (hover_ != nullptr) {
-        hover_->hover.setColorTarget(transparency(palette_.buttonHover, 0.0));
+        hover_->hover.setColorTarget(transparency(palette_.subtleHover, 0.0));
         if (!hover_->hint.empty()) {
             tooltip_.hide();
         }
     }
     hover_ = b;
-    if (hover_ != nullptr && hover_->kind != ButtonKind::Switch) {
-        hover_->hover.setColorTarget(palette_.buttonHover);
+    if (hover_ != nullptr) {
+        hover_->hover.setColorTarget(palette_.subtleHover);
         if (!hover_->hint.empty()) {
             tooltip_.show(hover_->hint);
         }
@@ -854,7 +1007,8 @@ void App::onMouseMove(float x, float y, bool leftDown)
     if (dragging_ && leftDown) {
         POINT c{};
         GetCursorPos(&c);
-        moveTo(c.x - anchor_.x, c.y - anchor_.y);
+        const POINT p = clampHeader(POINT{c.x - anchor_.x, c.y - anchor_.y}, c);
+        moveTo(p.x, p.y);
         return;
     }
     if (pressed_ == nullptr && !dragging_) {
@@ -919,8 +1073,8 @@ void App::onMouseLeave()
 void App::click(Button &b)
 {
     if (b.kind != ButtonKind::Switch) {
-        b.flash.setColorNow(palette_.buttonFlash);
-        b.flash.setColorTarget(transparency(palette_.buttonFlash, 0.0));
+        b.flash.setColorNow(palette_.subtleSelected);
+        b.flash.setColorTarget(transparency(palette_.subtleSelected, 0.0));
     }
     requestFrames();
 
@@ -1112,7 +1266,7 @@ void App::loadDone()
         item->when = formatDoneTime(it->time);
         item->lines = fonts.wrappedLines(it->text, FontId::SNormal, kDoneTextW);
         setupButton(item->restore, Action::Restore, ButtonKind::Simple, L"", Icon::Undo, L"恢复为待办");
-        setupButton(item->remove, Action::DeleteDone, ButtonKind::Simple, L"", Icon::Cross, L"删除这条记录");
+        setupButton(item->remove, Action::DeleteDone, ButtonKind::Simple, L"", Icon::Delete, L"删除这条记录");
         done_.push_back(std::move(item));
     }
 }
@@ -1217,14 +1371,15 @@ void App::saveSettings()
 
 void App::applyTheme(bool animate)
 {
-    palette_ = makePalette(dark_);
+    palette_ = makePalette(dark_, acrylic_, systemAccent(dark_));
+    const Argb clear = transparency(palette_.subtleSelected, 0.0);
     struct Group {
         std::vector<Button *> buttons;
         Argb off, on;
     };
     const Group groups[] = {
-        {{&unfold_, &doneBtn_, &addBtn_, &settingsBtn_}, palette_.toggleOffBg, palette_.toggleOnBg},
-        {{&completeAll_, &confirm_, &cancel_}, 0x00FFFFFF, 0x00FFFFFF},
+        {{&doneBtn_, &addBtn_, &settingsBtn_}, clear, palette_.subtleSelected},
+        {{&unfold_, &completeAll_, &confirm_, &cancel_}, clear, clear},
     };
     for (const Group &group : groups) {
         for (Button *b : group.buttons) {
@@ -1237,6 +1392,13 @@ void App::applyTheme(bool animate)
                 b->bg.setColorNow(target);
             }
         }
+    }
+    if (hover_ != nullptr) {
+        hover_->hover.setColorTarget(palette_.subtleHover);
+    }
+    for (Backdrop *b : {&headerBackdrop_, &settingsCard_.backdrop, &addCard_.backdrop, &todoCard_.backdrop,
+                        &doneCard_.backdrop}) {
+        b->setDark(dark_);
     }
     updateEditStyle();
     if (animate) {
@@ -1277,6 +1439,10 @@ void App::quit()
     quitting_ = true;
     removeTrayIcon();
     tooltip_.destroy();
+    for (Backdrop *b : {&headerBackdrop_, &settingsCard_.backdrop, &addCard_.backdrop, &todoCard_.backdrop,
+                        &doneCard_.backdrop}) {
+        b->destroy();
+    }
     if (editHost_ != nullptr) {
         DestroyWindow(editHost_);
         editHost_ = nullptr;
@@ -1338,40 +1504,23 @@ POINT App::logicalToPhysical(int lx, int ly) const
 POINT App::ensureOnScreen(POINT p) const
 {
     const float sc = monitorScale(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST));
-    // 窗口四周是阴影留白，真正可见、可拖动的是头部面板
-    const RECT header{p.x + static_cast<LONG>(kPad * sc), p.y + static_cast<LONG>(kPad * sc),
-                      p.x + static_cast<LONG>((kPad + kCardW) * sc), p.y + static_cast<LONG>((kPad + 48) * sc)};
-    struct Ctx {
-        RECT header;
-        bool ok;
-    } ctx{header, false};
-    EnumDisplayMonitors(
-        nullptr, nullptr,
-        [](HMONITOR m, HDC, LPRECT, LPARAM data) -> BOOL {
-            auto *c = reinterpret_cast<Ctx *>(data);
-            MONITORINFO mi{sizeof(mi)};
-            GetMonitorInfoW(m, &mi);
-            RECT v{};
-            if (IntersectRect(&v, &mi.rcWork, &c->header)) {
-                // 头部至少有一半落在某块屏幕的可用区域内，才认为用户还能拿到它
-                if ((v.right - v.left) * 2 >= c->header.right - c->header.left
-                    && (v.bottom - v.top) * 2 >= c->header.bottom - c->header.top) {
-                    c->ok = true;
-                    return FALSE;
-                }
-            }
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&ctx));
-    if (ctx.ok) {
-        return p;
-    }
-    // 放到主屏可用区域的右上角
-    HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    const POINT headerCenter{p.x + static_cast<LONG>((kPad + kCardW / 2) * sc), p.y + static_cast<LONG>((kPad + 24) * sc)};
+    return clampHeader(p, headerCenter);
+}
+
+POINT App::clampHeader(POINT p, POINT probe) const
+{
     MONITORINFO mi{sizeof(mi)};
-    GetMonitorInfoW(primary, &mi);
-    const float psc = monitorScale(primary);
-    return POINT{mi.rcWork.right - static_cast<LONG>(500 * psc), mi.rcWork.top};
+    GetMonitorInfoW(MonitorFromPoint(probe, MONITOR_DEFAULTTONEAREST), &mi);
+    const RECT &w = mi.rcWork; // 工作区：屏幕去掉任务栏
+    const float s = scale_;
+    const LONG left = static_cast<LONG>(std::lround(kPad * s));
+    const LONG right = static_cast<LONG>(std::lround((kPad + kCardW) * s));
+    const LONG top = static_cast<LONG>(std::lround(kPad * s));
+    const LONG bottom = static_cast<LONG>(std::lround((kPad + 48) * s));
+    p.x = std::max(w.left - left, std::min(p.x, w.right - right));
+    p.y = std::max(w.top - top, std::min(p.y, w.bottom - bottom));
+    return p;
 }
 
 // ===========================================================================
@@ -1384,10 +1533,17 @@ LRESULT CALLBACK App::editHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         switch (msg) {
         case WM_CTLCOLOREDIT: {
             const HDC dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, composite(app->palette_.textB, app->palette_.backgroundDark));
-            SetBkColor(dc, composite(app->palette_.backgroundDark, 0xFF000000));
+            SetTextColor(dc, composite(app->palette_.text1, app->palette_.input));
+            SetBkColor(dc, composite(app->palette_.input, 0xFF000000));
             return reinterpret_cast<LRESULT>(app->editBrush_);
         }
+        case WM_COMMAND:
+            // 聚焦时输入框底边变为强调色
+            if (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS) {
+                app->editFocused_ = HIWORD(wp) == EN_SETFOCUS;
+                app->render();
+            }
+            return 0;
         case WM_ERASEBKGND: {
             RECT rc;
             GetClientRect(hwnd, &rc);
@@ -1429,11 +1585,11 @@ void App::updateEditStyle()
     if (editBrush_ != nullptr) {
         DeleteObject(editBrush_);
     }
-    editBrush_ = CreateSolidBrush(composite(palette_.backgroundDark, 0xFF000000));
+    editBrush_ = CreateSolidBrush(composite(palette_.input, 0xFF000000));
 
     HFONT font = CreateFontW(-static_cast<int>(std::lround(14 * scale_)), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                             DEFAULT_PITCH, L"Microsoft YaHei");
+                             DEFAULT_PITCH, L"Microsoft YaHei UI");
     SendMessageW(edit_, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (editFont_ != nullptr) {
         DeleteObject(editFont_);
@@ -1460,11 +1616,11 @@ void App::updateEditPopup()
         return;
     }
     const float s = scale_;
-    // 覆盖在 1px 边框之内，边框本身由主窗口绘制
-    const RECT r{static_cast<LONG>(pos_.cur[0] + std::lround((editRect_.X + 1) * s)),
-                 static_cast<LONG>(pos_.cur[1] + std::lround((editRect_.Y + 1) * s)),
-                 static_cast<LONG>(pos_.cur[0] + std::lround((editRect_.X + editRect_.Width - 1) * s)),
-                 static_cast<LONG>(pos_.cur[1] + std::lround((editRect_.Y + editRect_.Height - 1) * s))};
+    const POINT o = windowOrigin();
+    // 覆盖在边框之内（底边留出 2px 给聚焦线），边框本身由主窗口绘制
+    const RECT r{o.x + std::lround((editRect_.X + 1) * s), o.y + std::lround((editRect_.Y + 1) * s),
+                 o.x + std::lround((editRect_.X + editRect_.Width - 1) * s),
+                 o.y + std::lround((editRect_.Y + editRect_.Height - 2) * s)};
     if (!editShown_ || !EqualRect(&r, &editPlaced_)) {
         const int w = r.right - r.left;
         const int h = r.bottom - r.top;
@@ -1523,7 +1679,7 @@ void App::addTrayIcon()
             g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
             g.Clear(Gdiplus::Color(0, 0, 0, 0));
             fillIcon(g, Icon::Calendar, Gdiplus::RectF(0, 0, static_cast<float>(size), static_cast<float>(size)),
-                     0xFF0F85D3);
+                     palette_.accent);
         }
         bitmap.GetHICON(&trayIcon_);
     }
@@ -1558,14 +1714,9 @@ void App::showHeaderMenu()
 {
     POINT pt{};
     GetCursorPos(&pt);
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 1, L"隐藏到托盘");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 2, L"退出程序");
-    SetForegroundWindow(hwnd_);
-    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
-    PostMessageW(hwnd_, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    const int cmd = showPopupMenu(instance_, pt,
+                                  {{1, L"隐藏到托盘", Icon::Hide}, {0, L"", Icon::None, true}, {2, L"退出程序", Icon::Power}},
+                                  palette_, scale_);
     if (cmd == 1) {
         toggleVisible();
     } else if (cmd == 2) {
@@ -1577,14 +1728,14 @@ void App::showTodoMenu(TodoItem &item)
 {
     POINT pt{};
     GetCursorPos(&pt);
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 1, L"修改");
-    SetForegroundWindow(hwnd_);
-    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
-    PostMessageW(hwnd_, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-    if (cmd == 1) {
-        beginEdit(item);
+    TodoItem *const target = &item;
+    const int cmd = showPopupMenu(instance_, pt, {{1, L"修改", Icon::Edit}}, palette_, scale_);
+    // 菜单运行期间可能有条目被完成移除，确认目标仍在列表里
+    for (auto &t : todos_) {
+        if (cmd == 1 && t.get() == target) {
+            beginEdit(*target);
+            break;
+        }
     }
 }
 
@@ -1623,14 +1774,11 @@ void App::showTrayMenu()
 {
     POINT pt{};
     GetCursorPos(&pt);
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 1, visible_ ? L"隐藏窗口" : L"显示窗口");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 2, L"退出程序");
-    SetForegroundWindow(hwnd_);
-    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
-    PostMessageW(hwnd_, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    const int cmd = showPopupMenu(instance_, pt,
+                                  {{1, visible_ ? L"隐藏窗口" : L"显示窗口", visible_ ? Icon::Hide : Icon::Show},
+                                   {0, L"", Icon::None, true},
+                                   {2, L"退出程序", Icon::Power}},
+                                  palette_, scale_);
     if (cmd == 1) {
         toggleVisible();
     } else if (cmd == 2) {
@@ -1648,6 +1796,7 @@ void App::toggleVisible()
     } else {
         setHover(nullptr);
         ShowWindow(hwnd_, SW_HIDE);
+        updateBackdrops();
         updateEditPopup();
     }
 }
