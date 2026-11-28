@@ -4,6 +4,22 @@ My-TODOs 把待办列表收在桌面上的一条浮动面板里。点开就能�
 
 本项目是霏泠Ice 的 [My-TODOs](https://github.com/ChinaIceF/My-TODOs) 的 Windows 原生移植版，使用 C++17、Win32 和 DirectWrite 实现。程序使用系统托盘和原生中文输入法，支持深色模式、多显示器缩放和 Windows 11 磨砂背景。
 
+## 下载
+
+**[下载 MyTODOs.exe · Windows x64](https://github.com/yybai25/MY-TODO/releases/latest/download/MyTODOs.exe)** · [查看版本说明](https://github.com/yybai25/MY-TODO/releases/latest)
+
+把下载的 `MyTODOs.exe` 放进一个可写的文件夹，双击即可使用。待办和设置保存在这个文件夹里。升级时，先从托盘退出程序，再用新版 EXE 替换旧文件，即可继续使用已有待办。
+
+## 界面预览
+
+以下界面使用演示待办和实色背景。勾选事项后，移开鼠标即可归档。在「已完成」中点击弯箭头，可以把它放回列表。
+
+| 待办列表 · 浅色 | 已完成记录 · 深色 |
+| --- | --- |
+| ![浅色待办列表，其中一项已勾选、等待归档](docs/screenshots/todos-light.png) | ![深色已完成列表，显示完成时间、恢复与删除按钮](docs/screenshots/history-dark.png) |
+| **外观与位置设置** | **新建待办** |
+| ![设置中可切换深色模式和锁定窗口位置](docs/screenshots/settings-light.png) | ![新建待办的原生输入框，内有中文演示文字](docs/screenshots/editor-dark.png) |
+
 ## 构建与运行
 
 在 Windows 上安装 Visual Studio 或 Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」，包含 MSVC 和 Windows SDK。安装后在 PowerShell 中运行：
