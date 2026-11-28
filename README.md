@@ -1,136 +1,81 @@
-# My-TODOs（Win32 原生版）
+# My-TODOs · Windows 桌面待办
 
-[ChinaIceF/My-TODOs](https://github.com/ChinaIceF/My-TODOs) 的 Windows 原生实现。
-原项目是基于作者自己的 [PyQt-SiliconUI](https://github.com/ChinaIceF/PyQt-SiliconUI)
-编写的桌面待办小工具；本仓库先把它移植为 C++ / Qt，又用 Win32 + GDI/GDI+ 从头重写，
-界面改为 Windows 11 的 Fluent 风格（Acrylic 磨砂、Segoe Fluent Icons、系统强调色），
-内存占用只有 Qt 版的约 1/5。
+My-TODOs 把待办列表收在桌面上的一条浮动面板里。点开就能记事，勾选后移开鼠标即可归档。完成的事项可以按时间回看，也可以一键恢复到列表。待办、历史和设置都保存在本机。
 
----
+本项目是霏泠Ice 的 [My-TODOs](https://github.com/ChinaIceF/My-TODOs) 的 Windows 原生移植版，使用 C++17、Win32 和 DirectWrite 实现。程序使用系统托盘和原生中文输入法，支持深色模式、多显示器缩放和 Windows 11 磨砂背景。
 
-## 1. 构建
+## 构建与运行
 
-只需要 Visual Studio（或 Visual Studio 生成工具）中的 MSVC，**不需要 Qt**：
+在 Windows 上安装 Visual Studio 或 Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」，包含 MSVC 和 Windows SDK。安装后在 PowerShell 中运行：
 
 ```powershell
-win32\build.bat
+git clone https://github.com/yybai25/MY-TODO.git
+cd MY-TODO
+.\win32\build.bat
+.\win32\bin\MyTODOs.exe
 ```
 
-脚本会通过 `vswhere` 查找并初始化 MSVC 环境；也可以在 "x64 Native Tools Command Prompt" 中运行。
-也可以使用 CMake：
+构建脚本会查找 MSVC，并将可执行文件和默认配置放入 `win32\bin\`。程序静态链接 MSVC 运行库，可将这个目录复制到其他可写位置运行。再次构建时，脚本会保留目录里已有的待办和设置。
+
+<details>
+<summary>使用 CMake 和 Ninja 构建</summary>
+
+在已初始化 MSVC 的 x64 开发者终端中，从仓库根目录运行以下命令。需要 CMake 3.16 或更高版本，以及 Ninja。
 
 ```powershell
-cmake -S win32 -B build -G Ninja
+cmake -S win32 -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
+.\build\bin\MyTODOs.exe
 ```
 
-产物是单个 `MyTODOs.exe`（约 275 KB，静态链接 CRT，不依赖任何 DLL）。
-构建时只在输出目录**没有** `options.ini` / `todos.ini` 时才复制默认文件，
-重新编译不会覆盖已有的待办与设置。
+</details>
 
----
+## 日常操作
 
-## 2. 运行与操作
+| 想做什么 | 如何操作 |
+| --- | --- |
+| 查看待办 | 点击头部的待办数量，展开或收起列表。 |
+| 添加或修改 | 点击添加按钮输入内容，按 Enter 换行，点 ✓ 保存。右键已有待办，选择「修改」即可编辑原条目。 |
+| 完成待办 | 勾选一项或多项，把鼠标移出面板后，勾选项会移入「已完成」。移出前可以取消勾选。列表标题右侧的「全部完成」可批量归档，执行前会要求确认。 |
+| 查看或恢复历史 | 点击时钟按钮，按完成时间从新到旧查看。点击条目右侧的恢复按钮，将它放回待办列表。删除单条记录和「全部清除」都需要确认。 |
+| 调整位置与外观 | 拖动头部空白处移动面板。在设置中可以锁定位置或切换深色模式。靠近屏幕底部时，列表可向上展开。 |
+| 隐藏或退出 | 左键点击托盘图标可隐藏或显示面板。右键点击托盘图标或面板头部，选择「退出程序」。 |
 
-程序读取同目录下的 `options.ini`、`todos.ini` 与 `done.ini`（程序目录必须可写，不要放在 `Program Files` 下）。
-任何改动——增删待办、切换设置、拖动窗口——都会**立即**原子写盘，不依赖正常退出。
-`options.ini` 与 `todos.ini` 的格式与 Python 原版、Qt 版完全相同，可以直接互换使用；
-`done.ini` 是本版新增的已完成记录。
+Windows 11 22H2 及以上版本开启系统「透明效果」后，面板和右键菜单会使用 Acrylic 磨砂背景。关闭透明效果后使用实色背景。界面优先使用 Segoe Fluent Icons，缺少该字体时使用内置图标。
 
-* **拖动** 窗口空白处移动窗口，带指数缓动；开启"锁定位置"后松手会弹回原位。
-  头部面板始终完整留在屏幕的工作区内，拖不出屏幕，也不会压住任务栏
-* **自动展开方向**：头部下方放不下展开的面板、而上方空间更大时，面板改为向上展开（头部位置不动）
-* **"N个待办事项"** 折叠 / 展开待办列表
-* **添加按钮** 打开"添加新待办"面板，输入后点 ✓ 确认（支持中文输入法）
-* **菜单按钮** 打开"设置"面板：深色模式、锁定位置
-* 在列表中**勾选**条目后，**把鼠标移出面板**即完成，条目移入"已完成"；标题行右侧的"全部完成"确认后一次性完成全部
-* **右键待办**→"修改"：在"修改待办"面板中改写内容，确认后原位替换；取消或收起面板则不改动
-* **时钟按钮** 打开"已完成"面板：按完成时间倒序列出，点条目右侧的 ↶ 恢复为待办、删除按钮删除这条记录（需确认），标题行右侧的"全部清除"清空全部记录（需确认）；条目多时用滚轮滚动。
-  记录默认保留 365 天，可在 `options.ini` 中修改 `COMPLETED_KEEP_DAYS`（小于等于 0 表示永久保留）
-* **退出**：在头部面板上**右键** →"退出程序"；也可以用托盘图标右键菜单
-* 窗口不在任务栏显示：**托盘图标**左键显示 / 隐藏窗口
+## 数据与备份
 
-### 外观
+程序从 `MyTODOs.exe` 所在目录读写下列 UTF-8 文件。请选择当前用户有写入权限的目录，例如个人工具文件夹。
 
-* **Windows 11（22H2 及以上）**：面板与右键菜单使用 Acrylic 磨砂背景，图标使用系统自带的
-  Segoe Fluent Icons，强调色跟随系统设置；关闭"设置 > 个性化 > 颜色 > 透明效果"后自动改为不透明背景
-* **其他系统**：不透明背景，图标退回内置的 SVG 图形，布局与交互完全相同
-* 调试用环境变量：`MYTODOS_NO_ACRYLIC=1` 关闭磨砂，`MYTODOS_NO_FLUENT=1` 改用 SVG 图标
+| 文件 | 内容 |
+| --- | --- |
+| `todos.ini` | 当前待办事项。新构建的默认列表为空。 |
+| `done.ini` | 已完成事项及其完成时间。 |
+| `options.ini` | 深色模式、位置锁定、窗口坐标和历史保留天数。 |
 
----
+已完成记录默认保留 **365 天**。如需永久保留，退出程序，在 `options.ini` 中把 `COMPLETED_KEEP_DAYS` 设为 `0`，然后重新启动。备份或迁移时，退出程序并复制这三个文件即可。从 Python 或 Qt 版迁入时，可沿用原有的 `todos.ini` 和 `options.ini`。
 
-## 3. 与 Qt 版的对比（本机实测，同一份数据，各运行 3 次取平均）
+## 源码导航
 
-| | Qt 版 | Win32 原生版 |
-| --- | --- | --- |
-| 任务管理器"内存"（专用工作集） | 8.85 MB | **1.84 MB** |
-| 提交的专用字节 | 10.28 MB | **3.74 MB** |
-| 空闲 CPU | 0 | 0 |
-| 分发体积 | exe + Qt DLL 约 20 MB | **单个 exe 约 275 KB** |
+- [win32/src/app.cpp](win32/src/app.cpp) 实现主窗口、待办交互、输入框和系统托盘。
+- [win32/src/gfx.cpp](win32/src/gfx.cpp) 负责图形与文字渲染，[backdrop.cpp](win32/src/backdrop.cpp) 负责 Acrylic 背景。
+- [win32/src/storage.cpp](win32/src/storage.cpp) 负责配置、待办与完成记录的读写，每个文件通过临时文件替换保存。
+- [resources/](resources/) 包含默认配置、空待办列表和上游图标的 SVG 副本。
 
----
+<details>
+<summary>渲染实现与内存占用</summary>
 
-## 4. 目录结构
+主窗口用 `UpdateLayeredWindow` 提交带透明通道的位图，文字由 DirectWrite 排版，磨砂背景由 DWM 绘制。动画共用一个计时器，动画结束后计时器停止。要检查外观回退效果，可在启动程序前设置环境变量 `MYTODOS_NO_ACRYLIC=1`（实色背景）或 `MYTODOS_NO_FLUENT=1`（内置图标）。
 
-```
-.
-├── LICENSE                  GPL-3.0（继承自原项目）
-├── resources/
-│   ├── options.ini          默认设置
-│   ├── todos.ini            默认待办（空）
-│   └── icons/*.svg          从原版 icons.dat 解出的图标（可读副本，程序不直接使用）
-└── win32/
-    ├── build.bat            MSVC 一键构建
-    ├── CMakeLists.txt       CMake 构建
-    ├── cmake/
-    │   └── copy_if_missing.cmake
-    └── src/
-        ├── main.cpp         入口：DPI 感知、切换工作目录、GDI+ 初始化
-        ├── app.*            主窗口：布局（含展开方向）、绘制、交互、托盘、输入框
-        ├── backdrop.*       Acrylic 磨砂底板窗口
-        ├── menu.*           Win 11 风格右键菜单
-        ├── confirm.*        Win 11 风格确认弹窗
-        ├── system.*         系统版本、透明效果开关、强调色
-        ├── gfx.*            预乘 alpha 位图、解析式阴影、圆角矩形、DirectWrite 文字
-        ├── tooltip.*        跟随光标的提示窗
-        ├── icons.*          8 个图标的 SVG path 数据与 path 解析器（含椭圆弧转贝塞尔）
-        ├── anim.h           指数缓动动画（对应 SiliconUI 的 SiExpAnimation）
-        ├── storage.*        ini 与已完成记录的读写：临时文件 + MoveFileEx 原子替换
-        └── theme.*          Fluent 深浅两套配色
-```
+项目早期在同一台机器上用相同待办数据分别运行 Qt 版和 Win32 版，各取三次平均，得到以下内存读数。数值对应当时的构建和测试环境。
 
----
+| 内存指标 | Qt 版 | Win32 版 |
+| --- | ---: | ---: |
+| 专用工作集 | 8.85 MB | 1.84 MB |
+| 提交的专用字节 | 10.28 MB | 3.74 MB |
 
-## 5. 实现要点
+</details>
 
-* **分层窗口**：整个窗口是一个 `WS_EX_LAYERED` 窗口，所有内容画进一块预乘 alpha 位图后
-  用 `UpdateLayeredWindow` 提交，没有子控件。布局使用逻辑像素（与原版源码中的数字一一对应），
-  按显示器缩放比例（Per-Monitor V2）渲染。
-* **阴影**：不做逐帧离屏模糊，而是按矩形解析计算——模糊核对矩形的响应可分离为 f(x)·g(y)，
-  多个矩形线性叠加——直接写入像素，不需要额外缓冲。衰减参数由 Qt 版截图实测标定。
-* **文字**：用 DirectWrite 排版（自然度量、Unicode 断行规则）并以对称自然模式光栅化为
-  256 级灰度覆盖率蒙版，再按颜色合成到位图上，边缘平滑程度与原版一致。
-  GDI+ 自带的文字字距偏松、笔画偏细；GDI 的灰度抗锯齿灰阶少、笔画贴像素网格，
-  小字号下边缘发毛，因此都没有采用。DirectWrite 只依赖 DWrite.dll，实测仅增加约 0.04 MB。
-* **不用 Direct2D**：实测 Direct2D 即便指定软件渲染也会加载 D3D11 + WARP，多占约 2 MB。
-* **磨砂**：每块面板下方各有一个只负责磨砂的弹出窗口（DWM 系统背景 `DWMSBT_TRANSIENTWINDOW`
-  + Win 11 圆角），内容仍画在分层窗口里，卡片底色半透明。DWM 只给"激活"的窗口画磨砂，
-  底板从不激活，因此强制保持非客户区的激活外观。磨砂由 DWM 绘制，几乎不增加本进程内存。
-* **右键菜单**：自绘，结构与主窗口相同（磨砂底板 + 分层内容窗口），以模态消息循环运行，
-  支持悬停、↑ / ↓ / Enter / Esc 与点击外部关闭。
-* **输入框**：为了原生的中文输入法与编辑体验，"添加新待办"的输入框是一个叠放在面板上方的
-  原生 `EDIT` 弹出窗口，边框与底色由主窗口绘制。
-* **帧循环**：所有动画由唯一的计时器统一推进，没有动画时计时器停止；提示窗只在光标移动或
-  动画未收敛时刷新，因此空闲时 CPU 为 0。
-* **位置坐标**：`options.ini` 中的位置沿用 Qt 的逻辑坐标（每块屏幕原点保持物理坐标，屏内偏移
-  除以该屏缩放系数），与 Qt 版互通；启动时若位置不在任何屏幕内，会拉回主屏右上角。
+## 致谢与许可
 
----
-
-## 6. 致谢与许可
-
-* 原项目：[ChinaIceF/My-TODOs](https://github.com/ChinaIceF/My-TODOs)，作者 **霏泠Ice**
-* 界面框架：[ChinaIceF/PyQt-SiliconUI](https://github.com/ChinaIceF/PyQt-SiliconUI)
-* 图标：[FlatIcon](https://flaticon.com)
-
-本项目沿用原项目的 **GNU General Public License v3.0**（见 `LICENSE`），转载时需注明原项目链接。
+原作由 **霏泠Ice** 使用 PyQt-SiliconUI 开发，本项目沿用原作的 GNU GPL v3.0 许可证。转载时请保留原作链接与署名。[原项目](https://github.com/ChinaIceF/My-TODOs) · [PyQt-SiliconUI](https://github.com/ChinaIceF/PyQt-SiliconUI) · [图标来源 Flaticon](https://www.flaticon.com/) · [许可证全文](LICENSE)
